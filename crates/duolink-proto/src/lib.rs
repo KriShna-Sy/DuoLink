@@ -27,7 +27,20 @@ pub mod kind {
     pub const PAIR: &str = "kdeconnect.pair";
     pub const PING: &str = "kdeconnect.ping";
     pub const BATTERY: &str = "kdeconnect.battery";
+    pub const NOTIFICATION: &str = "kdeconnect.notification";
+    pub const NOTIFICATION_REQUEST: &str = "kdeconnect.notification.request";
+    pub const NOTIFICATION_REPLY: &str = "kdeconnect.notification.reply";
+    pub const NOTIFICATION_ACTION: &str = "kdeconnect.notification.action";
+    pub const CLIPBOARD: &str = "kdeconnect.clipboard";
+    pub const CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
+    pub const SHARE_REQUEST: &str = "kdeconnect.share.request";
 }
+
+/// Ports used for payload (file) transfers.
+pub const PAYLOAD_PORT_MIN: u16 = 1739;
+pub const PAYLOAD_PORT_MAX: u16 = 1764;
+/// Longest clipboard or shared text accepted.
+pub const MAX_TEXT_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug)]
 pub enum Error {
@@ -219,6 +232,118 @@ pub struct Battery {
     pub threshold_event: i32,
 }
 
+/// A notification mirrored from the phone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Notification {
+    pub id: String,
+    #[serde(default)]
+    pub app_name: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub ticker: String,
+    #[serde(default)]
+    pub is_clearable: bool,
+    /// The phone removed this notification.
+    #[serde(default)]
+    pub is_cancel: bool,
+    /// Already on the phone when we connected: list it, do not pop it up.
+    #[serde(default)]
+    pub silent: bool,
+    /// Present when the phone app supports a quick reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_reply_id: Option<String>,
+    #[serde(default)]
+    pub actions: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationReply {
+    pub request_reply_id: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NotificationAction {
+    pub key: String,
+    pub action: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Clipboard {
+    pub content: String,
+    /// Only in `kdeconnect.clipboard.connect`: when the content was copied, in ms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<u64>,
+}
+
+/// `kdeconnect.share.request`: exactly one of a file (with payload), a URL or text.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Share {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_of_files: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_payload_size: Option<u64>,
+}
+
+impl Packet {
+    /// The TCP port a payload is offered on, if this packet carries one.
+    pub fn payload_port(&self) -> Option<u16> {
+        let port = self.payload_transfer_info.as_ref()?.get("port")?.as_u64()?;
+        u16::try_from(port).ok().filter(|p| *p != 0)
+    }
+
+    pub fn with_payload(mut self, size: u64, port: u16) -> Self {
+        self.payload_size = Some(size as i64);
+        let mut info = Map::new();
+        info.insert("port".into(), Value::from(port));
+        self.payload_transfer_info = Some(info);
+        self
+    }
+}
+
+/// Makes a peer-supplied file name safe to create in the downloads folder:
+/// no path parts, no control characters, no leading dots, bounded length.
+pub fn safe_filename(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or("");
+    let mut out: String = base
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+        .collect();
+    out = out.trim().trim_start_matches('.').to_owned();
+    while out.len() > 200 {
+        out.pop();
+    }
+    if out.is_empty() {
+        "received-file".into()
+    } else {
+        out
+    }
+}
+
 /// The short code both users compare before accepting a pairing request.
 ///
 /// SHA-256 over both public keys (larger one first) and the pairing request's
@@ -363,5 +488,34 @@ mod tests {
         use rcgen::PublicKeyData;
         assert_eq!(spki, key.subject_public_key_info().as_slice());
         assert!(spki_from_cert(b"\x30\x05junk").is_none());
+    }
+
+    #[test]
+    fn safe_filenames() {
+        assert_eq!(safe_filename("../../.bashrc"), "bashrc");
+        assert_eq!(safe_filename("C:\\x\\photo.jpg"), "photo.jpg");
+        assert_eq!(safe_filename("a\nb.txt"), "ab.txt");
+        assert_eq!(safe_filename(".."), "received-file");
+        assert!(safe_filename(&"x".repeat(500)).len() <= 200);
+    }
+
+    #[test]
+    fn parses_phone_notification_and_payload() {
+        let line = br#"{"id":1,"type":"kdeconnect.notification","body":{"id":"0|com.whatsapp|1","appName":"WhatsApp","title":"Asha","text":"hi","isClearable":true,"requestReplyId":"r1"},"payloadSize":1234,"payloadTransferInfo":{"port":1739}}"#;
+        let p = Packet::from_line(line).unwrap();
+        let n: Notification = p.expect(kind::NOTIFICATION).unwrap();
+        assert_eq!(n.app_name, "WhatsApp");
+        assert_eq!(n.request_reply_id.as_deref(), Some("r1"));
+        assert_eq!(p.payload_port(), Some(1739));
+        let q = Packet::new(
+            kind::SHARE_REQUEST,
+            &Share {
+                filename: Some("a".into()),
+                ..Default::default()
+            },
+        )
+        .with_payload(5, 1740);
+        assert_eq!(q.payload_port(), Some(1740));
+        assert_eq!(q.payload_size, Some(5));
     }
 }

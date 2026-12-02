@@ -21,6 +21,16 @@ struct Request {
     message: Option<String>,
     #[serde(default)]
     addr: Option<String>,
+    #[serde(default)]
+    notification: Option<String>,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    packet: Option<Value>,
 }
 
 pub fn bind(app: &Shared) -> std::io::Result<UnixListener> {
@@ -84,6 +94,38 @@ async fn handle(app: &Shared, req: Request) -> Result<Value, String> {
         "reject" => app.cmd_reject(id()?),
         "unpair" => app.cmd_unpair(id()?),
         "ping" => app.cmd_ping(id()?, req.message.clone()),
+        "notifications" => app.cmd_notifications(id()?),
+        "dismiss" => app.cmd_dismiss(
+            id()?,
+            req.notification.as_deref().ok_or("missing notification")?,
+        ),
+        "reply" => app.cmd_reply(
+            id()?,
+            req.notification.as_deref().ok_or("missing notification")?,
+            req.message.clone().ok_or("missing message")?,
+        ),
+        "clipboard" => {
+            // Explicit text, or whatever is on the desktop clipboard now.
+            let text = match req.text.clone() {
+                Some(t) => t,
+                None => crate::desktop::get_clipboard().await?,
+            };
+            app.cmd_clipboard(id()?, text)
+        }
+        "share" => {
+            let id = id()?;
+            if let Some(path) = &req.path {
+                crate::transfer::send_file(app.clone(), id.to_owned(), path.into()).await?;
+                Ok(Value::Null)
+            } else if let Some(url) = req.url.clone() {
+                app.cmd_share_url(id, url)
+            } else if let Some(text) = req.text.clone() {
+                app.cmd_share_text(id, text)
+            } else {
+                Err("share needs a path, url or text".into())
+            }
+        }
+        "raw" => app.cmd_raw(id()?, req.packet.clone().ok_or("missing packet")?),
         "refresh" => {
             crate::discovery::announce(app).await;
             Ok(Value::Null)

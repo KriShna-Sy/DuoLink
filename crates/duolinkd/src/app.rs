@@ -1,9 +1,12 @@
 //! Shared daemon state: known devices, live links and pairing.
 
 use crate::config::{self, Config, TrustedDevice, hex, unhex};
+use crate::desktop::{Desktop, Effect};
 use crate::{debug, info, warn};
 use duolink_proto::{
-    Battery, Identity, Packet, Pair, Ping, kind, now_secs, spki_from_cert, verification_key,
+    Battery, Clipboard, Identity, MAX_TEXT_BYTES, Notification, NotificationReply,
+    NotificationRequest, Packet, Pair, Ping, Share, kind, now_secs, spki_from_cert,
+    verification_key,
 };
 use rustls::{ClientConfig, ServerConfig};
 use serde_json::{Value, json};
@@ -47,6 +50,38 @@ pub struct Device {
     pub pair: PairState,
     pub battery: Option<Battery>,
     pub last_ping: Option<String>,
+    /// Notifications currently on the phone, newest last.
+    pub notifications: Vec<Notification>,
+    pub clipboard: Option<String>,
+    /// Recently received files (paths), links and texts, newest last.
+    pub received: Vec<String>,
+}
+
+/// Keep at most this many notifications and received items per device.
+const KEEP: usize = 100;
+
+impl Device {
+    fn new(name: String, kind: String, trusted_cert: Option<Vec<u8>>) -> Self {
+        Device {
+            name,
+            kind,
+            trusted_cert,
+            link: None,
+            pair: PairState::Idle,
+            battery: None,
+            last_ping: None,
+            notifications: Vec::new(),
+            clipboard: None,
+            received: Vec::new(),
+        }
+    }
+
+    fn remember(&mut self, item: String) {
+        if self.received.len() >= KEEP {
+            self.received.remove(0);
+        }
+        self.received.push(item);
+    }
 }
 
 #[derive(Default)]
@@ -61,6 +96,7 @@ pub struct App {
     pub server_tls: Arc<ServerConfig>,
     pub client_tls: Arc<ClientConfig>,
     pub tcp_port: AtomicU16,
+    pub desktop: Desktop,
     state: Mutex<State>,
 }
 
@@ -75,25 +111,17 @@ impl App {
             let Some(cert) = unhex(&dev.cert) else {
                 continue;
             };
-            state.devices.insert(
-                id,
-                Device {
-                    name: dev.name,
-                    kind: dev.kind,
-                    trusted_cert: Some(cert),
-                    link: None,
-                    pair: PairState::Idle,
-                    battery: None,
-                    last_ping: None,
-                },
-            );
+            state
+                .devices
+                .insert(id, Device::new(dev.name, dev.kind, Some(cert)));
         }
         Ok(Arc::new(App {
-            cfg,
             server_tls,
             client_tls,
             tcp_port: AtomicU16::new(0),
+            desktop: Desktop::new(cfg.desktop),
             state: Mutex::new(state),
+            cfg,
         }))
     }
 
@@ -137,18 +165,9 @@ impl App {
         let mut st = self.lock();
         st.next_gen += 1;
         let link_gen = st.next_gen;
-        let dev = st
-            .devices
-            .entry(peer.device_id.clone())
-            .or_insert_with(|| Device {
-                name: peer.device_name.clone(),
-                kind: peer.device_type.clone(),
-                trusted_cert: None,
-                link: None,
-                pair: PairState::Idle,
-                battery: None,
-                last_ping: None,
-            });
+        let dev = st.devices.entry(peer.device_id.clone()).or_insert_with(|| {
+            Device::new(peer.device_name.clone(), peer.device_type.clone(), None)
+        });
         if dev.link.is_some() {
             return Err("already connected".into());
         }
@@ -169,6 +188,9 @@ impl App {
             let _ = config::save_trusted(&self.cfg.dir, &peer.device_id, &td);
         }
         let (tx, rx) = mpsc::channel(LINK_QUEUE);
+        if dev.trusted_cert.is_some() {
+            let _ = tx.try_send(Self::notification_request());
+        }
         dev.link = Some(LinkHandle {
             link_gen,
             addr,
@@ -186,6 +208,7 @@ impl App {
             dev.link = None;
             dev.pair = PairState::Idle;
             dev.battery = None;
+            dev.notifications.clear();
             info!("{} ({id}) disconnected", dev.name);
         }
         // Forget unpaired devices once they leave.
@@ -205,6 +228,36 @@ impl App {
             .map_err(|_| "link is busy, try again".to_string())
     }
 
+    fn notification_request() -> Packet {
+        Packet::new(
+            kind::NOTIFICATION_REQUEST,
+            &NotificationRequest {
+                request: Some(true),
+                cancel: None,
+            },
+        )
+    }
+
+    /// Sends a packet to a paired, connected device; returns the link's
+    /// certificate (file transfers check it).
+    pub fn send(&self, id: &str, pkt: Packet) -> Result<Vec<u8>, String> {
+        self.with_device(id, |dev| {
+            if dev.trusted_cert.is_none() {
+                return Err("not paired".into());
+            }
+            let cert = dev.link.as_ref().map(|l| l.cert.clone());
+            Self::send_locked(dev, pkt)?;
+            cert.ok_or_else(|| "device is not connected".into())
+        })
+    }
+
+    /// Records a finished download.
+    pub fn record_received(&self, id: &str, item: String) {
+        if let Some(dev) = self.lock().devices.get_mut(id) {
+            dev.remember(item);
+        }
+    }
+
     fn trust(&self, id: &str, dev: &mut Device) {
         let Some(link) = &dev.link else { return };
         dev.trusted_cert = Some(link.cert.clone());
@@ -218,6 +271,7 @@ impl App {
             warn!("could not save pairing for {id}: {e}");
         }
         info!("paired with {} ({id})", dev.name);
+        let _ = Self::send_locked(dev, Self::notification_request());
     }
 
     fn untrust(&self, id: &str, dev: &mut Device) {
@@ -228,22 +282,23 @@ impl App {
     }
 
     /// Handles one packet received on a link.
-    pub fn handle_packet(&self, id: &str, pkt: Packet) {
+    pub fn handle_packet(&self, id: &str, pkt: Packet) -> Vec<Effect> {
         let mut st = self.lock();
         let Some(dev) = st.devices.get_mut(id) else {
-            return;
+            return vec![];
         };
         if pkt.kind == kind::PAIR {
             match pkt.body_as::<Pair>() {
                 Ok(p) => self.handle_pair(id, dev, p),
                 Err(e) => debug!("bad pair packet from {id}: {e}"),
             }
-            return;
+            return vec![];
         }
         if dev.trusted_cert.is_none() {
             debug!("ignoring {} from unpaired {id}", pkt.kind);
-            return;
+            return vec![];
         }
+        let mut effects = vec![];
         match pkt.kind.as_str() {
             kind::PING => {
                 let msg = pkt
@@ -259,9 +314,82 @@ impl App {
                 Ok(b) => dev.battery = Some(b),
                 Err(e) => debug!("bad battery packet from {id}: {e}"),
             },
+            kind::NOTIFICATION => match pkt.body_as::<Notification>() {
+                Ok(mut n) => {
+                    dev.notifications.retain(|old| old.id != n.id);
+                    if n.is_cancel {
+                        effects.push(Effect::Withdraw {
+                            device: id.to_owned(),
+                            notif: n.id,
+                        });
+                    } else {
+                        n.app_name = duolink_proto::sanitize_name(&n.app_name);
+                        if dev.notifications.len() >= KEEP {
+                            dev.notifications.remove(0);
+                        }
+                        dev.notifications.push(n.clone());
+                        effects.push(Effect::Notify {
+                            device: id.to_owned(),
+                            device_name: dev.name.clone(),
+                            n,
+                        });
+                    }
+                }
+                Err(e) => debug!("bad notification from {id}: {e}"),
+            },
+            kind::CLIPBOARD | kind::CLIPBOARD_CONNECT => match pkt.body_as::<Clipboard>() {
+                Ok(c) if c.content.len() <= MAX_TEXT_BYTES && !c.content.is_empty() => {
+                    // On connect the phone sends its clipboard with a timestamp;
+                    // 0 means it has nothing worth syncing.
+                    if pkt.kind == kind::CLIPBOARD_CONNECT && c.timestamp.unwrap_or(0) == 0 {
+                        return effects;
+                    }
+                    if dev.clipboard.as_deref() != Some(c.content.as_str()) {
+                        dev.clipboard = Some(c.content.clone());
+                        effects.push(Effect::Clipboard(c.content));
+                    }
+                }
+                Ok(_) => debug!("ignoring empty or oversized clipboard from {id}"),
+                Err(e) => debug!("bad clipboard packet from {id}: {e}"),
+            },
+            kind::SHARE_REQUEST => match pkt.body_as::<Share>() {
+                Ok(s) => {
+                    if let (Some(name), Some(port), Some(size), Some(link)) =
+                        (&s.filename, pkt.payload_port(), pkt.payload_size, &dev.link)
+                    {
+                        effects.push(Effect::Download {
+                            device: id.to_owned(),
+                            device_name: dev.name.clone(),
+                            ip: link.addr.ip(),
+                            port,
+                            size: size.max(0) as u64,
+                            name: name.clone(),
+                            cert: link.cert.clone(),
+                        });
+                    } else if let Some(url) = s.url.filter(|u| u.len() <= 8192) {
+                        if url.starts_with("http://") || url.starts_with("https://") {
+                            dev.remember(url.clone());
+                            effects.push(Effect::Link {
+                                device_name: dev.name.clone(),
+                                url,
+                            });
+                        } else {
+                            debug!("ignoring non-web link from {id}");
+                        }
+                    } else if let Some(text) = s.text.filter(|t| t.len() <= MAX_TEXT_BYTES) {
+                        dev.remember(text.clone());
+                        effects.push(Effect::Text {
+                            device_name: dev.name.clone(),
+                            text,
+                        });
+                    }
+                }
+                Err(e) => debug!("bad share packet from {id}: {e}"),
+            },
             kind::IDENTITY => {}
             other => debug!("unsupported packet {other} from {id}"),
         }
+        effects
     }
 
     fn handle_pair(&self, id: &str, dev: &mut Device, p: Pair) {
@@ -422,6 +550,88 @@ impl App {
         })
     }
 
+    pub fn cmd_dismiss(&self, id: &str, notif: &str) -> Result<Value, String> {
+        let req = NotificationRequest {
+            request: None,
+            cancel: Some(notif.to_owned()),
+        };
+        self.send(id, Packet::new(kind::NOTIFICATION_REQUEST, &req))?;
+        if let Some(dev) = self.lock().devices.get_mut(id) {
+            dev.notifications.retain(|n| n.id != notif);
+        }
+        Ok(Value::Null)
+    }
+
+    pub fn cmd_reply(&self, id: &str, notif: &str, message: String) -> Result<Value, String> {
+        let reply_id = {
+            let st = self.lock();
+            let dev = st.devices.get(id).ok_or("unknown device")?;
+            let n = dev
+                .notifications
+                .iter()
+                .find(|n| n.id == notif)
+                .ok_or("no such notification")?;
+            n.request_reply_id
+                .clone()
+                .ok_or("this notification cannot be replied to")?
+        };
+        let reply = NotificationReply {
+            request_reply_id: reply_id,
+            message,
+        };
+        self.send(id, Packet::new(kind::NOTIFICATION_REPLY, &reply))?;
+        Ok(Value::Null)
+    }
+
+    pub fn cmd_notifications(&self, id: &str) -> Result<Value, String> {
+        let st = self.lock();
+        let dev = st.devices.get(id).ok_or("unknown device")?;
+        serde_json::to_value(&dev.notifications).map_err(|e| e.to_string())
+    }
+
+    pub fn cmd_clipboard(&self, id: &str, content: String) -> Result<Value, String> {
+        if content.is_empty() || content.len() > MAX_TEXT_BYTES {
+            return Err("clipboard text is empty or too large".into());
+        }
+        let pkt = Packet::new(
+            kind::CLIPBOARD,
+            &Clipboard {
+                content,
+                timestamp: None,
+            },
+        );
+        self.send(id, pkt)?;
+        Ok(Value::Null)
+    }
+
+    pub fn cmd_share_url(&self, id: &str, url: String) -> Result<Value, String> {
+        let share = Share {
+            url: Some(url),
+            ..Default::default()
+        };
+        self.send(id, Packet::new(kind::SHARE_REQUEST, &share))?;
+        Ok(Value::Null)
+    }
+
+    pub fn cmd_share_text(&self, id: &str, text: String) -> Result<Value, String> {
+        let share = Share {
+            text: Some(text),
+            ..Default::default()
+        };
+        self.send(id, Packet::new(kind::SHARE_REQUEST, &share))?;
+        Ok(Value::Null)
+    }
+
+    /// Testing aid, only with `--allow-raw`: sends any packet as is.
+    pub fn cmd_raw(&self, id: &str, packet: Value) -> Result<Value, String> {
+        if !self.cfg.allow_raw {
+            return Err("raw packets are disabled".into());
+        }
+        let pkt: Packet = serde_json::from_value(packet).map_err(|e| e.to_string())?;
+        self.send(id, pkt)?;
+        Ok(Value::Null)
+    }
+
     pub fn cmd_devices(&self) -> Value {
         let st = self.lock();
         let mut list: Vec<Value> = st
@@ -445,6 +655,9 @@ impl App {
                     "code": pairing.and_then(|_| self.code(d)),
                     "battery": d.battery.as_ref().map(|b| json!({"charge": b.current_charge, "charging": b.is_charging})),
                     "lastPing": d.last_ping,
+                    "notifications": d.notifications.len(),
+                    "clipboard": d.clipboard,
+                    "received": d.received,
                 })
             })
             .collect();

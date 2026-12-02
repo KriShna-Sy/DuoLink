@@ -48,6 +48,8 @@ fn start(name: &str, udp: u16, tcp: u16, announce_udp: u16) -> Daemon {
         ])
         .args(["--announce", &format!("127.0.0.1:{announce_udp}")])
         .args(["--control", sock.to_str().unwrap()])
+        .args(["--download-dir", dir.join("downloads").to_str().unwrap()])
+        .args(["--no-desktop", "--allow-raw"])
         .env("DUOLINK_LOG", "debug")
         .spawn()
         .unwrap();
@@ -158,4 +160,170 @@ fn discover_pair_and_ping() {
         "Alpha to be unpaired",
     );
     assert!(!a.dir.join("trusted").join(format!("{b_id}.json")).exists());
+}
+
+/// Starts two daemons and pairs them; returns (alpha, beta, alpha id, beta id).
+fn paired() -> (Daemon, Daemon, String, String) {
+    let (ua, ta, ub, tb) = (free_port(), free_port(), free_port(), free_port());
+    let a = start(&format!("Alpha{ua}"), ua, ta, ub);
+    let b = start(&format!("Beta{ub}"), ub, tb, ua);
+    let (an, bn) = (format!("Alpha{ua}"), format!("Beta{ub}"));
+    wait_for(
+        || device(&a.sock, &bn).is_some_and(|d| d["connected"] == true),
+        "link",
+    );
+    wait_for(
+        || device(&b.sock, &an).is_some_and(|d| d["connected"] == true),
+        "link",
+    );
+    let b_id = device(&a.sock, &bn).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let a_id = device(&b.sock, &an).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        call(&a.sock, json!({"cmd": "pair", "id": b_id}))["ok"],
+        true
+    );
+    wait_for(
+        || device(&b.sock, &an).is_some_and(|d| d["pairing"] == "incoming"),
+        "request",
+    );
+    assert_eq!(
+        call(&b.sock, json!({"cmd": "accept", "id": a_id}))["ok"],
+        true
+    );
+    wait_for(
+        || device(&a.sock, &bn).is_some_and(|d| d["paired"] == true),
+        "paired",
+    );
+    (a, b, a_id, b_id)
+}
+
+fn field(sock: &Path, id: &str, key: &str) -> Value {
+    let r = call(sock, json!({"cmd": "devices"}));
+    r["result"]["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["id"] == id)
+        .map(|d| d[key].clone())
+        .unwrap_or(Value::Null)
+}
+
+#[test]
+fn notifications_mirror_dismiss_and_reply() {
+    let (a, b, a_id, b_id) = paired();
+    // Alpha plays the phone: it posts a notification to Beta.
+    let n = json!({"id": 1, "type": "kdeconnect.notification", "body": {
+        "id": "0|chat|7", "appName": "Chat", "title": "Asha", "text": "Lunch?",
+        "isClearable": true, "requestReplyId": "r-7"}});
+    assert_eq!(
+        call(&a.sock, json!({"cmd": "raw", "id": b_id, "packet": n}))["ok"],
+        true
+    );
+    wait_for(
+        || field(&b.sock, &a_id, "notifications") == 1,
+        "notification at Beta",
+    );
+    let list = call(&b.sock, json!({"cmd": "notifications", "id": a_id}));
+    assert_eq!(list["result"][0]["title"], "Asha");
+
+    let r = call(
+        &b.sock,
+        json!({"cmd": "reply", "id": a_id, "notification": "0|chat|7", "message": "Yes"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let r = call(
+        &b.sock,
+        json!({"cmd": "reply", "id": a_id, "notification": "nope", "message": "x"}),
+    );
+    assert_eq!(r["ok"], false);
+
+    // The phone withdraws it.
+    let cancel = json!({"id": 2, "type": "kdeconnect.notification", "body": {"id": "0|chat|7", "isCancel": true}});
+    call(&a.sock, json!({"cmd": "raw", "id": b_id, "packet": cancel}));
+    wait_for(
+        || field(&b.sock, &a_id, "notifications") == 0,
+        "notification withdrawn",
+    );
+
+    // Dismissing from the desktop removes it locally too.
+    call(&a.sock, json!({"cmd": "raw", "id": b_id, "packet": n}));
+    wait_for(
+        || field(&b.sock, &a_id, "notifications") == 1,
+        "notification again",
+    );
+    let r = call(
+        &b.sock,
+        json!({"cmd": "dismiss", "id": a_id, "notification": "0|chat|7"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(field(&b.sock, &a_id, "notifications"), 0);
+}
+
+#[test]
+fn clipboard_links_text_and_files() {
+    let (a, b, a_id, b_id) = paired();
+
+    let r = call(
+        &a.sock,
+        json!({"cmd": "clipboard", "id": b_id, "text": "copied on alpha"}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    wait_for(
+        || field(&b.sock, &a_id, "clipboard") == "copied on alpha",
+        "clipboard",
+    );
+
+    call(
+        &a.sock,
+        json!({"cmd": "share", "id": b_id, "url": "https://example.org/x"}),
+    );
+    call(
+        &a.sock,
+        json!({"cmd": "share", "id": b_id, "text": "a note"}),
+    );
+    // Non-web links are not accepted.
+    call(
+        &a.sock,
+        json!({"cmd": "share", "id": b_id, "url": "file:///etc/passwd"}),
+    );
+    wait_for(
+        || {
+            field(&b.sock, &a_id, "received")
+                .as_array()
+                .is_some_and(|r| r.len() == 2)
+        },
+        "link and text",
+    );
+    let got = field(&b.sock, &a_id, "received");
+    assert_eq!(got[0], "https://example.org/x");
+    assert_eq!(got[1], "a note");
+
+    // A 300 KB file, sent twice: the second copy must not overwrite the first.
+    let src = a.dir.join("photo.jpg");
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&src, &data).unwrap();
+    for _ in 0..2 {
+        let r = call(&a.sock, json!({"cmd": "share", "id": b_id, "path": src}));
+        assert_eq!(r["ok"], true, "{r}");
+        let before = field(&b.sock, &a_id, "received").as_array().unwrap().len();
+        wait_for(
+            || field(&b.sock, &a_id, "received").as_array().unwrap().len() == before + 1,
+            "file",
+        );
+    }
+    let dl = b.dir.join("downloads");
+    assert_eq!(std::fs::read(dl.join("photo.jpg")).unwrap(), data);
+    assert_eq!(std::fs::read(dl.join("photo (2).jpg")).unwrap(), data);
+    let leftovers: Vec<_> = std::fs::read_dir(&dl)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".duolink-part"))
+        .collect();
+    assert!(leftovers.is_empty());
 }

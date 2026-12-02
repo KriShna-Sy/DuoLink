@@ -1,7 +1,7 @@
 //! Command line options, this device's identity and its key material, and the
 //! store of paired devices.
 
-use duolink_proto::{Identity, UDP_PORT, sanitize_name, spki_from_cert};
+use duolink_proto::{Identity, UDP_PORT, kind, sanitize_name, spki_from_cert};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
@@ -23,11 +23,17 @@ pub struct Config {
     pub tcp_port: Option<u16>,
     pub announce_to: Vec<SocketAddr>,
     pub control_path: PathBuf,
+    pub download_dir: PathBuf,
+    /// Show notifications and touch the clipboard (off with --no-desktop).
+    pub desktop: bool,
+    /// Accept raw packets on the control socket (tests only).
+    pub allow_raw: bool,
 }
 
 pub const USAGE: &str =
     "usage: duolinkd [--config-dir DIR] [--name NAME] [--udp-port N] [--tcp-port N]
-                [--announce ADDR:PORT]... [--control PATH]
+                [--announce ADDR:PORT]... [--control PATH] [--download-dir DIR]
+                [--no-desktop]
 
 Runs the Duolink service: finds phones on the local network, keeps an
 encrypted link to paired ones, and takes commands from `duolink`.";
@@ -39,6 +45,9 @@ struct Args {
     tcp_port: Option<u16>,
     announce: Vec<SocketAddr>,
     control: Option<PathBuf>,
+    download: Option<PathBuf>,
+    desktop: bool,
+    allow_raw: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -49,6 +58,9 @@ fn parse_args() -> Result<Args, String> {
         tcp_port: None,
         announce: vec![],
         control: None,
+        download: None,
+        desktop: true,
+        allow_raw: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(flag) = it.next() {
@@ -64,6 +76,9 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "bad --announce, want ADDR:PORT")?,
             ),
             "--control" => a.control = Some(val()?.into()),
+            "--download-dir" => a.download = Some(val()?.into()),
+            "--no-desktop" => a.desktop = false,
+            "--allow-raw" => a.allow_raw = true,
             "-h" | "--help" => return Err(USAGE.into()),
             "-V" | "--version" => return Err(format!("duolinkd {}", env!("CARGO_PKG_VERSION"))),
             other => return Err(format!("unknown option {other}\n\n{USAGE}")),
@@ -91,6 +106,28 @@ pub fn default_control_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("duolink.sock")
+}
+
+/// The user's Downloads folder, from `user-dirs.dirs` when set.
+fn download_dir() -> PathBuf {
+    let cfg = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home().join(".config"));
+    if let Ok(text) = fs::read_to_string(cfg.join("user-dirs.dirs")) {
+        for line in text.lines() {
+            if let Some(v) = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=") {
+                let v = v.trim_matches('"');
+                let path = match v.strip_prefix("$HOME") {
+                    Some(rest) => home().join(rest.trim_start_matches('/')),
+                    None => PathBuf::from(v),
+                };
+                if path.is_absolute() && path != home() {
+                    return path;
+                }
+            }
+        }
+    }
+    home().join("Downloads")
 }
 
 fn hostname() -> String {
@@ -186,6 +223,9 @@ impl Config {
             tcp_port: args.tcp_port,
             announce_to,
             control_path: args.control.unwrap_or_else(default_control_path),
+            download_dir: args.download.unwrap_or_else(download_dir),
+            desktop: args.desktop,
+            allow_raw: args.allow_raw,
             dir,
         })
     }
@@ -197,8 +237,21 @@ impl Config {
             device_name: self.device_name.clone(),
             device_type: self.device_type.clone(),
             protocol_version: duolink_proto::PROTOCOL_VERSION,
-            incoming_capabilities: caps(&[duolink_proto::kind::PING, duolink_proto::kind::BATTERY]),
-            outgoing_capabilities: caps(&[duolink_proto::kind::PING]),
+            incoming_capabilities: caps(&[
+                kind::PING,
+                kind::BATTERY,
+                kind::NOTIFICATION,
+                kind::CLIPBOARD,
+                kind::CLIPBOARD_CONNECT,
+                kind::SHARE_REQUEST,
+            ]),
+            outgoing_capabilities: caps(&[
+                kind::PING,
+                kind::NOTIFICATION_REQUEST,
+                kind::NOTIFICATION_REPLY,
+                kind::CLIPBOARD,
+                kind::SHARE_REQUEST,
+            ]),
             tcp_port,
         }
     }

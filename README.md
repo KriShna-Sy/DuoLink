@@ -8,18 +8,23 @@ cloud service.
 It speaks the [KDE Connect](https://kdeconnect.kde.org/) protocol (version 8),
 so the desktop side also works today with the KDE Connect Android app.
 
-**Status: early development (milestone 1).** What works now:
+**Status: early development (milestone 2).** What works now:
 
 - Finding devices on the local network (UDP 1716), or connecting by IP
 - Encrypted link (TLS 1.2/1.3 with per-device certificates)
 - Pairing confirmed by an 8-character code shown on both sides
+- Phone notifications on the desktop, with "Dismiss on phone" and quick reply
+- Shared clipboard: the phone's copies land on the desktop clipboard;
+  `duolink clipboard <id>` sends the desktop clipboard to the phone
+- Sending and receiving files, links and text (files go to your Downloads
+  folder and never overwrite existing ones)
 - Ping and battery level
 
 ## Design goals
 
 - **Small and light.** One single-threaded background service. Measured on
-  x86-64: `duolinkd` is about 2.1 MB, `duolink` 0.4 MB, and the idle service
-  uses about 4 MB of memory and 0% CPU (no polling).
+  x86-64: `duolinkd` is about 2.7 MB, `duolink` 0.4 MB, and the idle service
+  uses about 5 MB of memory and 0% CPU (no polling).
 - **Private by default.** Local network only, certificates pinned at pairing,
   config and keys readable only by you.
 - **Distribution friendly.** GPL-3.0-or-later, only dependencies already
@@ -35,7 +40,16 @@ cargo build --release
 ./target/release/duolink devices     # list phones it can see
 ./target/release/duolink pair <id>   # then confirm the code on the phone
 ./target/release/duolink ping <id> "hello"
+./target/release/duolink notifications <id>
+./target/release/duolink reply <id> <notification> "on my way"
+./target/release/duolink share <id> ~/Pictures/photo.jpg
+./target/release/duolink clipboard <id>
 ```
+
+For the clipboard, install `wl-clipboard` (Wayland, Ubuntu's default) or
+`xclip` (X11). GNOME on Wayland does not let background apps watch the
+clipboard, so sending the desktop clipboard to the phone is a command (bind it
+to a keyboard shortcut) rather than automatic.
 
 If your firewall is on, allow UDP 1716 and TCP 1716-1764 (`sudo ufw allow 1716:1764/tcp`
 and `sudo ufw allow 1716/udp`). If your network blocks broadcast, use
@@ -63,8 +77,11 @@ systemctl --user enable --now duolinkd
 
 ## Roadmap
 
-1. **The link:** discovery, pairing, encrypted connection, ping, battery (done, needs testing with real phones)
-2. **Daily use:** notification mirroring and reply, shared clipboard, file and link sharing
+1. **The link:** discovery, pairing, encrypted connection, ping, battery (done)
+2. **Daily use:** notification mirroring and reply, shared clipboard, file and link sharing (done)
+
+Milestones 1 and 2 are tested between two Duolink instances; testing with real
+phones running KDE Connect is still to do.
 3. **Android app:** Kotlin, no Google Play Services, on F-Droid
 4. **Bluetooth:** RFCOMM link when there is no shared Wi-Fi
 5. **Phone Link window:** GTK4 app with SMS conversations, call alerts, photos

@@ -15,7 +15,9 @@ Build-Depends: debhelper-compat (= 13),
                librust-serde-json-dev,
                librust-sha2-dev,
                librust-socket2-dev,
-               librust-uuid-dev
+               librust-uuid-dev,
+               librust-zbus-dev,
+               librust-futures-util-dev
 Standards-Version: 4.7.2
 Homepage: https://github.com/KriShna-Sy/DuoLink
 Vcs-Git: https://github.com/KriShna-Sy/DuoLink.git
@@ -25,6 +27,7 @@ Rules-Requires-Root: no
 Package: duolink
 Architecture: linux-any
 Depends: ${misc:Depends}, ${shlibs:Depends}
+Recommends: wl-clipboard | xclip, xdg-utils
 Description: link your Android phone with your Linux desktop
  Duolink connects a Linux computer with an Android phone over the local
  network, with an encrypted link and code-confirmed pairing. It speaks the

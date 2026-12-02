@@ -166,7 +166,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
                 None => return Ok::<(), io::Error>(()),
                 Some(line) if line.iter().all(u8::is_ascii_whitespace) => continue,
                 Some(line) => match Packet::from_line(&line) {
-                    Ok(pkt) => app.handle_packet(&id, pkt),
+                    Ok(pkt) => {
+                        let effects = app.handle_packet(&id, pkt);
+                        crate::desktop::apply(&app, effects);
+                    }
                     Err(e) => debug!("dropping malformed packet from {id}: {e}"),
                 },
             }

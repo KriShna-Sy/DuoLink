@@ -3,10 +3,12 @@
 mod app;
 mod config;
 mod control;
+mod desktop;
 mod discovery;
 mod link;
 mod log;
 mod tls;
+mod transfer;
 
 use std::sync::atomic::Ordering;
 
@@ -59,6 +61,7 @@ async fn run(cfg: config::Config) -> Result<(), String> {
             warn!("UDP discovery stopped: {e} (devices can still connect to us)");
         }
     });
+    tokio::spawn(desktop::Desktop::listen_actions(app.clone()));
     discovery::announce(&app).await;
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

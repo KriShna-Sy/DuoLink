@@ -16,7 +16,15 @@ commands:
   unpair <id>          forget a paired device
   ping <id> [message]  send a ping to a paired device
   connect <ip[:port]>  connect to a device by address (when discovery is blocked)
-  refresh              announce this computer on the network again";
+  refresh              announce this computer on the network again
+
+  notifications <id>             list the phone's notifications
+  dismiss <id> <notification>    dismiss a notification on the phone
+  reply <id> <notification> <message...>
+                                 answer a message notification
+  clipboard <id> [text...]       send text, or this computer's clipboard, to the phone
+  share <id> <file|url>          send a file or a link to the phone
+  share-text <id> <text...>      send a piece of text to the phone";
 
 fn control_path() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -96,9 +104,44 @@ fn print_devices(v: &Value) {
             ),
             _ => {}
         }
+        if let Some(n) = d["notifications"].as_u64().filter(|n| *n > 0) {
+            println!(
+                "  notifications: {n} (duolink notifications {})",
+                d["id"].as_str().unwrap_or("?")
+            );
+        }
         if let Some(p) = d["lastPing"].as_str() {
             println!("  last ping: {p}");
         }
+    }
+}
+
+/// Joins the arguments from `from` on, if there are any.
+fn rest(args: &[String], from: usize) -> Option<String> {
+    (args.len() > from).then(|| args[from..].join(" "))
+}
+
+fn print_notifications(v: &Value) {
+    let list = v.as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        println!("No notifications.");
+    }
+    for n in list {
+        let reply = if n["requestReplyId"].is_string() {
+            "  (can reply)"
+        } else {
+            ""
+        };
+        println!(
+            "{}  {}{reply}",
+            n["appName"].as_str().unwrap_or(""),
+            n["id"].as_str().unwrap_or("")
+        );
+        println!(
+            "  {}: {}",
+            n["title"].as_str().unwrap_or(""),
+            n["text"].as_str().unwrap_or("")
+        );
     }
 }
 
@@ -128,6 +171,28 @@ fn main() {
             json!({"cmd": "ping", "id": arg(1), "message": msg})
         }
         "connect" => json!({"cmd": "connect", "addr": arg(1)}),
+        "notifications" => json!({"cmd": "notifications", "id": arg(1)}),
+        "dismiss" => json!({"cmd": "dismiss", "id": arg(1), "notification": arg(2)}),
+        "reply" => {
+            let (id, n) = (arg(1), arg(2));
+            json!({"cmd": "reply", "id": id, "notification": n, "message": rest(&args, 3).unwrap_or_else(|| arg(3))})
+        }
+        "clipboard" => json!({"cmd": "clipboard", "id": arg(1), "text": rest(&args, 2)}),
+        "share" => {
+            let what = arg(2);
+            if what.starts_with("http://") || what.starts_with("https://") {
+                json!({"cmd": "share", "id": arg(1), "url": what})
+            } else {
+                let path = std::fs::canonicalize(&what).unwrap_or_else(|e| {
+                    eprintln!("duolink: {what}: {e}");
+                    exit(1)
+                });
+                json!({"cmd": "share", "id": arg(1), "path": path})
+            }
+        }
+        "share-text" => {
+            json!({"cmd": "share", "id": arg(1), "text": rest(&args, 2).unwrap_or_else(|| arg(2))})
+        }
         "refresh" => json!({"cmd": "refresh"}),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
@@ -151,6 +216,8 @@ fn main() {
             ),
             "accept" => println!("Paired."),
             "connect" => println!("Connecting; run `duolink devices` in a moment."),
+            "notifications" => print_notifications(&v),
+            "share" => println!("Sent. Files start once the phone accepts them."),
             _ => println!("Done."),
         },
         Err(e) => {
