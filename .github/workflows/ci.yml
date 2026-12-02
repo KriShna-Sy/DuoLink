@@ -25,3 +25,28 @@ jobs:
           size=$(stat -c %s target/release/duolinkd target/release/duolink | paste -sd+ | bc)
           echo "release binaries: $size bytes"
           test "$size" -lt 4194304
+
+  android:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew --no-daemon assembleRelease lintRelease
+      - name: Size budget (APK under 3 MB)
+        run: |
+          apk=app/build/outputs/apk/release/app-release.apk
+          size=$(stat -c %s "$apk")
+          echo "APK: $size bytes"
+          test "$size" -lt 3145728
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duolink-android-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30

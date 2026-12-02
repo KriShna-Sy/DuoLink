@@ -8,7 +8,7 @@ cloud service.
 It speaks the [KDE Connect](https://kdeconnect.kde.org/) protocol (version 8),
 so the desktop side also works today with the KDE Connect Android app.
 
-**Status: early development (milestone 2).** What works now:
+**Status: early development (milestone 3).** What works now:
 
 - Finding devices on the local network (UDP 1716), or connecting by IP
 - Encrypted link (TLS 1.2/1.3 with per-device certificates)
@@ -71,7 +71,8 @@ systemctl --user enable --now duolinkd
 | `crates/duolink-proto` | Packet types and pure protocol helpers |
 | `crates/duolinkd` | The background service |
 | `crates/duolink-cli` | The `duolink` command |
-| `android/` | Android app (milestone 3) |
+| `android/` | Android app (Kotlin, no Play Services) |
+| `scripts/interop.sh` | Checks the Android code against `duolinkd` |
 | `debian/` | Debian packaging (draft) |
 | `docs/` | Protocol notes and roadmap |
 
@@ -80,9 +81,10 @@ systemctl --user enable --now duolinkd
 1. **The link:** discovery, pairing, encrypted connection, ping, battery (done)
 2. **Daily use:** notification mirroring and reply, shared clipboard, file and link sharing (done)
 
-Milestones 1 and 2 are tested between two Duolink instances; testing with real
-phones running KDE Connect is still to do.
-3. **Android app:** Kotlin, no Google Play Services, on F-Droid
+Milestones 1 to 3 are tested between two Duolink instances and between the
+Android app's protocol code and `duolinkd` on a JVM; testing on real phones
+is still to do.
+3. **Android app:** Kotlin, no Google Play Services (done; F-Droid submission to come)
 4. **Bluetooth:** RFCOMM link when there is no shared Wi-Fi
 5. **Phone Link window:** GTK4 app with SMS conversations, call alerts, photos
 6. **Extras:** call audio through the PC, remote input, phone storage browsing

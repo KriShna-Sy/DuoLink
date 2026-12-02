@@ -1,5 +1,30 @@
 # Duolink for Android
 
-Planned for milestone 3: a Kotlin app with no Google Play Services, built
-only on the Android SDK, published on F-Droid and GitHub releases. Until
-then, the desktop service works with the KDE Connect Android app.
+A small Kotlin app with no AndroidX, no Google Play Services and no
+analytics: only the Android framework and the Kotlin standard library.
+
+What it does:
+
+- Finds computers running Duolink or KDE Connect on the same Wi-Fi, or
+  connects by IP address
+- Pairs after you compare an 8-character code on both screens
+- Mirrors your notifications to the computer (after you allow notification
+  access), with quick reply and dismiss from the computer
+- Sends battery level
+- Share > "Send to computer" for files, links and text
+- Receives files into Downloads, links as a tap-to-open notification, and
+  text and clipboard from the computer onto the phone's clipboard
+- "Send clipboard" button (Android only lets apps read the clipboard while
+  they are on screen)
+
+## Build
+
+```sh
+cd android
+./gradlew assembleRelease
+```
+
+CI builds the APK on every push; download it from the "duolink-android-apk"
+artifact of the latest CI run.
+
+Needs Android 8.0 (API 26) or newer.

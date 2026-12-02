@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Duolink</string>
+    <string name="share_label">Send to computer</string>
+    <string name="channel_link">Background link</string>
+    <string name="channel_events">Pairing, pings and files</string>
+    <string name="running">Duolink is linked to your computer</string>
+    <string name="starting">Starting…</string>
+    <string name="this_phone">This phone appears as “%1$s”. Run Duolink or KDE Connect on your computer, on the same Wi-Fi.</string>
+    <string name="need_listener">To show your notifications on the computer, allow Duolink notification access.</string>
+    <string name="open_settings">Allow notification access</string>
+    <string name="computers">Computers</string>
+    <string name="none_found">No computers found yet.</string>
+    <string name="state_connected">paired, connected</string>
+    <string name="state_offline">paired, offline</string>
+    <string name="state_unpaired">not paired</string>
+    <string name="pair">Pair</string>
+    <string name="unpair">Unpair</string>
+    <string name="accept">Accept</string>
+    <string name="reject">Reject</string>
+    <string name="ping">Ping</string>
+    <string name="send_clipboard">Send clipboard</string>
+    <string name="pair_request">%1$s wants to pair</string>
+    <string name="pair_code">Accept only if the computer shows code %1$s</string>
+    <string name="pair_waiting">Waiting for the computer. Its screen should show code %1$s</string>
+    <string name="ping_from">Ping from %1$s</string>
+    <string name="link_from">Link from %1$s</string>
+    <string name="text_from">Text from %1$s copied</string>
+    <string name="received_from">Received %1$s from %2$s</string>
+    <string name="in_downloads">Saved in Downloads</string>
+    <string name="receive_failed">Could not receive %1$s</string>
+    <string name="send_failed">Could not send %1$s</string>
+    <string name="no_computer">No paired computer is connected</string>
+    <string name="sending_to">Sending to %1$s</string>
+    <string name="clipboard_empty">The clipboard is empty</string>
+    <string name="sent">Sent</string>
+    <string name="add_by_ip">Add a computer by address</string>
+    <string name="connect">Connect</string>
+    <string name="refresh">Search again</string>
+</resources>
