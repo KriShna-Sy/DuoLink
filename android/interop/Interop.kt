@@ -1,6 +1,7 @@
 // Interop check between the Android app's protocol code and duolinkd, run on
 // a plain JVM (no device needed). It plays the phone using the app's own
 // Proto and KeyMaker code. See android/interop/README.md.
+import io.github.krishnasy.duolink.EngineTls
 import io.github.krishnasy.duolink.KeyMaker
 import io.github.krishnasy.duolink.Proto
 import org.json.JSONObject
@@ -45,27 +46,40 @@ fun main(args: Array<String>) {
     val myListen = ServerSocket(0)
     val identity = Proto.identity(m.id, "InteropPhone", myListen.localPort)
 
-    val tls: SSLSocket = if (mode == "phone-dials") {
-        // Like Core.connect: we open TCP, send identity, then we are the TLS server.
-        val s = Socket().apply { connect(InetSocketAddress("127.0.0.1", daemonPort), 5000) }
-        s.getOutputStream().write(Proto.bytes(identity))
-        (ssl.socketFactory.createSocket(s, "127.0.0.1", daemonPort, true) as SSLSocket).apply {
-            useClientMode = false; needClientAuth = true; startHandshake()
+    // (peer certificate, decrypted input, encrypted output)
+    val (pcCert, rawTlsIn, rawTlsOut) = when (mode) {
+        "phone-dials" -> {
+            // Like Core.connect: we open TCP, send identity, then we are the TLS server.
+            val s = Socket().apply { connect(InetSocketAddress("127.0.0.1", daemonPort), 5000) }
+            s.getOutputStream().write(Proto.bytes(identity))
+            val t = (ssl.socketFactory.createSocket(s, "127.0.0.1", daemonPort, true) as SSLSocket).apply {
+                useClientMode = false; needClientAuth = true; startHandshake()
+            }
+            Triple(t.session.peerCertificates.first().encoded, t.inputStream, t.outputStream)
         }
-    } else {
-        // Like Core.accept: the computer dials us, sends identity, we are the TLS client.
-        control(ctl, JSONObject().put("cmd", "connect").put("addr", "127.0.0.1:${myListen.localPort}"))
-        val s = myListen.accept()
-        s.soTimeout = 10_000
-        val pre = Proto.parseIdentity(JSONObject(Proto.readLine(s.getInputStream(), Proto.MAX_IDENTITY)!!))
-        check(pre != null && pre.version == 8, "computer sent a v8 identity before TLS")
-        (ssl.socketFactory.createSocket(s, "127.0.0.1", s.port, true) as SSLSocket).apply {
-            useClientMode = true; startHandshake()
+        "pc-dials", "pc-dials-stream" -> {
+            // Like Core.accept: the computer dials us, sends identity, we are the TLS client.
+            control(ctl, JSONObject().put("cmd", "connect").put("addr", "127.0.0.1:${myListen.localPort}"))
+            val s = myListen.accept()
+            s.soTimeout = 10_000
+            val pre = Proto.parseIdentity(JSONObject(Proto.readLine(s.getInputStream(), Proto.MAX_IDENTITY)!!))
+            check(pre != null && pre.version == 8, "computer sent a v8 identity before TLS")
+            if (mode == "pc-dials") {
+                val t = (ssl.socketFactory.createSocket(s, "127.0.0.1", s.port, true) as SSLSocket).apply {
+                    useClientMode = true; startHandshake()
+                }
+                Triple(t.session.peerCertificates.first().encoded, t.inputStream, t.outputStream)
+            } else {
+                // Like Core.acceptStream (Bluetooth): TLS over plain streams via SSLEngine.
+                val t = EngineTls(ssl.createSSLEngine().apply { useClientMode = true }, s.getInputStream(), s.getOutputStream())
+                t.handshake()
+                Triple(t.peerCertificate, t.input, t.output)
+            }
         }
+        else -> error("unknown mode $mode")
     }
-    val pcCert = tls.session.peerCertificates.first().encoded
-    val input = BufferedInputStream(tls.inputStream)
-    val out = BufferedOutputStream(tls.outputStream)
+    val input = BufferedInputStream(rawTlsIn)
+    val out = BufferedOutputStream(rawTlsOut)
     fun send(p: JSONObject) { out.write(Proto.bytes(p)); out.flush() }
     fun recv(type: String): JSONObject {
         while (true) {
