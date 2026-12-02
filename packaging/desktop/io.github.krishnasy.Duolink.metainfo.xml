@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.krishnasy.Duolink</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Duolink</name>
+  <summary>Link your Android phone with your Linux desktop</summary>
+  <description>
+    <p>
+      Duolink shows your phone's notifications on your computer, lets you reply to
+      messages, and moves files, links and clipboard text between the two over
+      your local network. Pairing is confirmed with a code shown on both screens,
+      and everything is encrypted. Nothing goes through a cloud service.
+    </p>
+    <p>
+      It speaks the KDE Connect protocol, so it also works with the KDE Connect
+      Android app.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.krishnasy.Duolink.desktop</launchable>
+  <url type="homepage">https://github.com/KriShna-Sy/DuoLink</url>
+  <url type="bugtracker">https://github.com/KriShna-Sy/DuoLink/issues</url>
+  <developer id="io.github.krishnasy">
+    <name>Duolink contributors</name>
+  </developer>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.1.0" date="2026-12-02" />
+  </releases>
+</component>
