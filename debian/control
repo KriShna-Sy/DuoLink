@@ -31,7 +31,7 @@ Rules-Requires-Root: no
 Package: duolink
 Architecture: linux-any
 Depends: ${misc:Depends}, ${shlibs:Depends}
-Recommends: wl-clipboard | xclip, xdg-utils
+Recommends: wl-clipboard | xclip, xdg-utils, bluez
 Description: link your Android phone with your Linux desktop
  Duolink connects a Linux computer with an Android phone over the local
  network, with an encrypted link and code-confirmed pairing. It speaks the

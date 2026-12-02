@@ -26,6 +26,8 @@ pub struct Config {
     pub download_dir: PathBuf,
     /// Show notifications and touch the clipboard (off with --no-desktop).
     pub desktop: bool,
+    /// Reach paired phones over Bluetooth when there is no LAN link (off with --no-bluetooth).
+    pub bluetooth: bool,
     /// Accept raw packets on the control socket (tests only).
     pub allow_raw: bool,
 }
@@ -33,7 +35,7 @@ pub struct Config {
 pub const USAGE: &str =
     "usage: duolinkd [--config-dir DIR] [--name NAME] [--udp-port N] [--tcp-port N]
                 [--announce ADDR:PORT]... [--control PATH] [--download-dir DIR]
-                [--no-desktop]
+                [--no-desktop] [--no-bluetooth]
 
 Runs the Duolink service: finds phones on the local network, keeps an
 encrypted link to paired ones, and takes commands from `duolink`.";
@@ -47,6 +49,7 @@ struct Args {
     control: Option<PathBuf>,
     download: Option<PathBuf>,
     desktop: bool,
+    bluetooth: bool,
     allow_raw: bool,
 }
 
@@ -60,6 +63,7 @@ fn parse_args() -> Result<Args, String> {
         control: None,
         download: None,
         desktop: true,
+        bluetooth: true,
         allow_raw: false,
     };
     let mut it = std::env::args().skip(1);
@@ -78,6 +82,7 @@ fn parse_args() -> Result<Args, String> {
             "--control" => a.control = Some(val()?.into()),
             "--download-dir" => a.download = Some(val()?.into()),
             "--no-desktop" => a.desktop = false,
+            "--no-bluetooth" => a.bluetooth = false,
             "--allow-raw" => a.allow_raw = true,
             "-h" | "--help" => return Err(USAGE.into()),
             "-V" | "--version" => return Err(format!("duolinkd {}", env!("CARGO_PKG_VERSION"))),
@@ -225,6 +230,7 @@ impl Config {
             control_path: args.control.unwrap_or_else(default_control_path),
             download_dir: args.download.unwrap_or_else(download_dir),
             desktop: args.desktop,
+            bluetooth: args.bluetooth,
             allow_raw: args.allow_raw,
             dir,
         })

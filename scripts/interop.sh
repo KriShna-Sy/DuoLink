@@ -18,10 +18,10 @@ src="$root/android/app/src/main/java/io/github/krishnasy/duolink"
 } > "$work/R.kt"
 kotlinc -cp "$ANDROID_ALL_JAR" -jvm-target 17 -nowarn "$work/R.kt" "$src"/*.kt "$root/android/interop/Interop.kt" -d "$work/out"
 stdlib=$(dirname "$(command -v kotlinc)")/../lib/kotlin-stdlib.jar
-for mode in phone-dials pc-dials pc-dials-stream; do
+for mode in phone-dials pc-dials pc-dials-stream bluetooth; do
   d="$work/$mode"; mkdir -p "$d"
   "$root/target/release/duolinkd" --config-dir "$d" --control "$d/s" --udp-port 0 --tcp-port 31790 \
-    --announce 127.0.0.1:9 --no-desktop --download-dir "$d/dl" 2>"$d/log" &
+    --announce 127.0.0.1:9 --no-desktop --no-bluetooth --allow-raw --download-dir "$d/dl" 2>"$d/log" &
   pid=$!
   sleep 1
   java -cp "$work/out:$ANDROID_ALL_JAR:$stdlib" InteropKt "$d/s" 31790 "$mode" || { kill $pid; cat "$d/log"; exit 1; }

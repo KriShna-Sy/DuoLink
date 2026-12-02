@@ -1,6 +1,7 @@
 //! duolinkd: the Duolink background service.
 
 mod app;
+mod bluetooth;
 mod config;
 mod control;
 mod desktop;
@@ -62,6 +63,9 @@ async fn run(cfg: config::Config) -> Result<(), String> {
         }
     });
     tokio::spawn(desktop::Desktop::listen_actions(app.clone()));
+    if app.cfg.bluetooth {
+        tokio::spawn(bluetooth::run(app.clone()));
+    }
     discovery::announce(&app).await;
 
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())

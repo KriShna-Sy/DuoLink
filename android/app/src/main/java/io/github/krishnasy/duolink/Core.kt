@@ -49,6 +49,8 @@ class Device(val id: String, @Volatile var name: String, @Volatile var type: Str
     @Volatile var pairAt = 0L
     val paired get() = trustedCert != null
     val connected get() = link != null
+    /** Linked over Wi-Fi; a Bluetooth link still lets a Wi-Fi one replace it. */
+    val onWifi get() = link?.bluetooth == false
 }
 
 /** An encrypted connection, over TCP (Wi-Fi) or Bluetooth. */
@@ -185,7 +187,7 @@ class Core(private val ctx: Context) {
             if (runCatching { sock.receive(dp) }.isFailure) break
             val peer = runCatching { Proto.parseIdentity(JSONObject(String(dp.data, 0, dp.length))) }.getOrNull() ?: continue
             val port = peer.tcpPort ?: continue
-            if (peer.id == keys.deviceId || devices[peer.id]?.connected == true || !connecting.add(peer.id)) continue
+            if (peer.id == keys.deviceId || devices[peer.id]?.onWifi == true || !connecting.add(peer.id)) continue
             val addr = dp.address
             pool.execute {
                 try { connect(addr, port, peer) } catch (e: Exception) { Log.d(TAG, "connect ${peer.name}: $e") }
@@ -229,7 +231,7 @@ class Core(private val ctx: Context) {
     private fun accept(sock: Socket) {
         sock.soTimeout = HANDSHAKE_TIMEOUT_MS
         val pre = readIdentity(sock.getInputStream())
-        if (pre.id == keys.deviceId || devices[pre.id]?.connected == true) return sock.close()
+        if (pre.id == keys.deviceId || devices[pre.id]?.onWifi == true) return sock.close()
         val ssl = keys.ssl.socketFactory.createSocket(sock, sock.inetAddress.hostAddress, sock.port, true) as SSLSocket
         ssl.useClientMode = true
         ssl.startHandshake()

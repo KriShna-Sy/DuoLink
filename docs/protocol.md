@@ -54,6 +54,20 @@ hidden `.name.duolink-part` file and renamed when complete; names are
 stripped of paths and control characters, and an existing file is never
 overwritten (`photo (2).jpg`). Only http and https links are accepted.
 
+## Bluetooth (Duolink only)
+
+KDE Connect's own Bluetooth transport multiplexes channels and is not used.
+Duolink's is simpler: the phone runs an RFCOMM service with UUID
+`1b6c3f6e-2f0a-4d3e-9c8d-5d0e1a7b2c41`, and the computer connects to it
+through a BlueZ profile (client role) on phones paired in Bluetooth settings.
+Over that socket the handshake is exactly the TCP one: the computer opened
+the connection, so it sends its identity in plaintext and is the TLS
+server. The same certificates are pinned. Payload packets are refused over
+Bluetooth (files need a network link). When a LAN link to the same device
+comes up, it replaces the Bluetooth link on both sides; a LAN link is never
+replaced by Bluetooth. The computer retries every 60 seconds, and right away
+when a link drops or `duolink refresh` runs, while a paired device has no link.
+
 ## Pairing code
 
 SHA-256 over both certificates' SubjectPublicKeyInfo (the byte-wise larger
@@ -68,3 +82,4 @@ as 8 upper-case hex digits.
 - [ ] Simultaneous connection from both sides does not drop both links
 - [ ] Notifications, reply and dismiss with KDE Connect Android
 - [ ] File transfer direction and TLS roles match KDE Connect Android
+- [ ] Bluetooth: BlueZ connects the profile to the phone, link survives Wi-Fi off/on
