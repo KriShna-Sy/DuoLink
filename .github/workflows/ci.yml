@@ -12,6 +12,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: GTK libraries for the window
+        run: sudo apt-get update -q && sudo apt-get install -y -q libgtk-4-dev libadwaita-1-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt

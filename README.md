@@ -32,7 +32,8 @@ so the desktop side also works today with the KDE Connect Android app.
 
 ## Build and run
 
-Needs Rust 1.88 or newer.
+Needs Rust 1.88 or newer, and for the window `libgtk-4-dev` and
+`libadwaita-1-dev` (GTK 4.12+, libadwaita 1.4+; Ubuntu 24.04 has both).
 
 ```sh
 cargo build --release
@@ -44,7 +45,15 @@ cargo build --release
 ./target/release/duolink reply <id> <notification> "on my way"
 ./target/release/duolink share <id> ~/Pictures/photo.jpg
 ./target/release/duolink clipboard <id>
+./target/release/duolink-gtk         # the window
 ```
+
+![Duolink window](docs/screenshots/window.png)
+
+The window shows each phone with its battery, pairing with the code to
+compare, the phone's notifications (reply and dismiss), received files and
+links, and buttons to send a file, the clipboard or a ping. It only talks to
+the service, so you can close it any time.
 
 For the clipboard, install `wl-clipboard` (Wayland, Ubuntu's default) or
 `xclip` (X11). GNOME on Wayland does not let background apps watch the
@@ -71,6 +80,7 @@ systemctl --user enable --now duolinkd
 | `crates/duolink-proto` | Packet types and pure protocol helpers |
 | `crates/duolinkd` | The background service |
 | `crates/duolink-cli` | The `duolink` command |
+| `crates/duolink-gtk` | The Duolink window (GTK 4 + libadwaita) |
 | `android/` | Android app (Kotlin, no Play Services) |
 | `scripts/interop.sh` | Checks the Android code against `duolinkd` |
 | `debian/` | Debian packaging (draft) |
@@ -86,7 +96,7 @@ Android app's protocol code and `duolinkd` on a JVM; testing on real phones
 is still to do.
 3. **Android app:** Kotlin, no Google Play Services (done; F-Droid submission to come)
 4. **Bluetooth:** RFCOMM link when there is no shared Wi-Fi
-5. **Phone Link window:** GTK4 app with SMS conversations, call alerts, photos
+5. **Phone Link window:** GTK4 window (first version done); SMS conversations, call alerts and photos to come
 6. **Extras:** call audio through the PC, remote input, phone storage browsing
 
 ## License

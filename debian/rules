@@ -9,3 +9,6 @@ override_dh_auto_install:
 	install -Dm755 target/$(DEB_HOST_RUST_TYPE)/release/duolinkd debian/duolink/usr/bin/duolinkd
 	install -Dm755 target/$(DEB_HOST_RUST_TYPE)/release/duolink debian/duolink/usr/bin/duolink
 	install -Dm644 packaging/systemd/duolinkd.service debian/duolink/usr/lib/systemd/user/duolinkd.service
+	install -Dm755 target/$(DEB_HOST_RUST_TYPE)/release/duolink-gtk debian/duolink-gtk/usr/bin/duolink-gtk
+	install -Dm644 packaging/desktop/io.github.krishnasy.Duolink.desktop debian/duolink-gtk/usr/share/applications/io.github.krishnasy.Duolink.desktop
+	install -Dm644 packaging/desktop/io.github.krishnasy.Duolink.metainfo.xml debian/duolink-gtk/usr/share/metainfo/io.github.krishnasy.Duolink.metainfo.xml

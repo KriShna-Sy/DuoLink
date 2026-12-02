@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/duolink-proto", "crates/duolinkd", "crates/duolink-cli"]
+members = ["crates/duolink-proto", "crates/duolinkd", "crates/duolink-cli", "crates/duolink-gtk"]
 
 [workspace.package]
 version = "0.1.0"
