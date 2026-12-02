@@ -87,10 +87,12 @@ class EngineTls(private val engine: SSLEngine, private val rawIn: InputStream, p
         while (true) {
             when (engine.handshakeStatus) {
                 HandshakeStatus.NEED_WRAP -> sendEmpty()
-                HandshakeStatus.NEED_UNWRAP, HandshakeStatus.NEED_UNWRAP_AGAIN ->
-                    synchronized(readLock) { if (unwrapOnce() == Status.CLOSED) throw IOException("TLS closed during handshake") }
                 HandshakeStatus.NEED_TASK -> runTasks()
                 HandshakeStatus.FINISHED, HandshakeStatus.NOT_HANDSHAKING, null -> return
+                // NEED_UNWRAP (and NEED_UNWRAP_AGAIN on desktop Java; Android has no such value).
+                else -> synchronized(readLock) {
+                    if (unwrapOnce() == Status.CLOSED) throw IOException("TLS closed during handshake")
+                }
             }
         }
     }

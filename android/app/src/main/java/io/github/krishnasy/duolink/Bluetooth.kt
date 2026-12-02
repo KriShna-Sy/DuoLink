@@ -1,6 +1,7 @@
 package io.github.krishnasy.duolink
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothServerSocket
@@ -54,6 +55,8 @@ class Bluetooth(private val ctx: Context, private val core: Core, private val po
     }
 
     /** Starts listening if Bluetooth is on, allowed and not already listening. Safe to call again. */
+    // The permission is checked by permitted() just below; lint cannot see through the helper.
+    @SuppressLint("MissingPermission")
     @Synchronized
     fun listen() {
         if (stopped || server != null || !permitted(ctx)) return
