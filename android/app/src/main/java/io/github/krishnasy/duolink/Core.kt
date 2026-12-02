@@ -49,10 +49,40 @@ class Device(val id: String, @Volatile var name: String, @Volatile var type: Str
     @Volatile var pairAt = 0L
     val paired get() = trustedCert != null
     val connected get() = link != null
+    /** Linked over Wi-Fi; a Bluetooth link still lets a Wi-Fi one replace it. */
+    val onWifi get() = link?.bluetooth == false
 }
 
-class Link(val device: Device, private val socket: SSLSocket, val cert: ByteArray, val addr: InetAddress) {
-    private val out = BufferedOutputStream(socket.outputStream)
+/** An encrypted connection, over TCP (Wi-Fi) or Bluetooth. */
+class Conn(
+    val input: InputStream,
+    val output: OutputStream,
+    val peerCert: ByteArray,
+    /** Network address for file transfers; null on Bluetooth, which carries no files. */
+    val addr: InetAddress?,
+    val close: () -> Unit,
+    /** Called once the handshake is done: lift handshake timeouts. */
+    val ready: () -> Unit = {},
+) {
+    val bluetooth get() = addr == null
+
+    companion object {
+        fun of(ssl: SSLSocket) = Conn(
+            BufferedInputStream(ssl.inputStream), ssl.outputStream,
+            ssl.session.peerCertificates.first().encoded, ssl.inetAddress, { runCatching { ssl.close() } },
+            { ssl.soTimeout = 0; ssl.keepAlive = true },
+        )
+
+        fun of(tls: EngineTls, close: () -> Unit, ready: () -> Unit) =
+            Conn(BufferedInputStream(tls.input), tls.output, tls.peerCertificate, null, { tls.close(); close() }, ready)
+    }
+}
+
+class Link(val device: Device, private val conn: Conn) {
+    val cert get() = conn.peerCert
+    val addr get() = conn.addr
+    val bluetooth get() = conn.bluetooth
+    private val out = BufferedOutputStream(conn.output)
     private val writer = Executors.newSingleThreadExecutor()
 
     fun send(p: JSONObject) {
@@ -68,7 +98,7 @@ class Link(val device: Device, private val socket: SSLSocket, val cert: ByteArra
     }
 
     fun close() {
-        runCatching { socket.close() }
+        conn.close()
         writer.shutdown()
     }
 }
@@ -98,6 +128,7 @@ class Core(private val ctx: Context) {
     private val connecting = ConcurrentHashMap.newKeySet<String>()
     private val nm: NotificationManager = ctx.getSystemService(NotificationManager::class.java)!!
     @Volatile private var server: ServerSocket? = null
+    val bt = Bluetooth(ctx, this, pool)
     @Volatile private var udp: DatagramSocket? = null
     @Volatile var lastBattery: JSONObject? = null
     /** Called on the main thread whenever device state changes. */
@@ -122,9 +153,11 @@ class Core(private val ctx: Context) {
     fun start() {
         pool.execute(::serveTcp)
         pool.execute(::listenUdp)
+        bt.start()
     }
 
     fun stop() {
+        bt.stop()
         runCatching { server?.close() }
         runCatching { udp?.close() }
         devices.values.forEach { it.link?.close() }
@@ -154,7 +187,7 @@ class Core(private val ctx: Context) {
             if (runCatching { sock.receive(dp) }.isFailure) break
             val peer = runCatching { Proto.parseIdentity(JSONObject(String(dp.data, 0, dp.length))) }.getOrNull() ?: continue
             val port = peer.tcpPort ?: continue
-            if (peer.id == keys.deviceId || devices[peer.id]?.connected == true || !connecting.add(peer.id)) continue
+            if (peer.id == keys.deviceId || devices[peer.id]?.onWifi == true || !connecting.add(peer.id)) continue
             val addr = dp.address
             pool.execute {
                 try { connect(addr, port, peer) } catch (e: Exception) { Log.d(TAG, "connect ${peer.name}: $e") }
@@ -198,11 +231,33 @@ class Core(private val ctx: Context) {
     private fun accept(sock: Socket) {
         sock.soTimeout = HANDSHAKE_TIMEOUT_MS
         val pre = readIdentity(sock.getInputStream())
-        if (pre.id == keys.deviceId || devices[pre.id]?.connected == true) return sock.close()
+        if (pre.id == keys.deviceId || devices[pre.id]?.onWifi == true) return sock.close()
         val ssl = keys.ssl.socketFactory.createSocket(sock, sock.inetAddress.hostAddress, sock.port, true) as SSLSocket
         ssl.useClientMode = true
         ssl.startHandshake()
-        run(ssl, pre, sock.inetAddress)
+        run(Conn.of(ssl), pre)
+    }
+
+    /**
+     * A computer opened a Bluetooth connection to us. Same handshake as an
+     * incoming TCP connection: its identity in plaintext, then we are the TLS client.
+     */
+    fun acceptStream(rawIn: InputStream, rawOut: OutputStream, close: () -> Unit) {
+        // Bluetooth sockets have no read timeout: close a stalled handshake from outside.
+        val watchdog = Runnable { Log.d(TAG, "bluetooth handshake timed out"); close() }
+        main.postDelayed(watchdog, HANDSHAKE_TIMEOUT_MS.toLong())
+        try {
+            val pre = readIdentity(rawIn)
+            if (pre.id == keys.deviceId || devices[pre.id]?.connected == true) return close()
+            val tls = EngineTls(keys.ssl.createSSLEngine().apply { useClientMode = true }, rawIn, rawOut)
+            tls.handshake()
+            run(Conn.of(tls, close) { main.removeCallbacks(watchdog) }, pre)
+        } catch (e: Exception) {
+            Log.d(TAG, "bluetooth link: $e")
+            close()
+        } finally {
+            main.removeCallbacks(watchdog)
+        }
     }
 
     /** We heard a computer: we send our identity, then we are the TLS server. */
@@ -215,32 +270,35 @@ class Core(private val ctx: Context) {
         ssl.useClientMode = false
         ssl.needClientAuth = true
         ssl.startHandshake()
-        run(ssl, hint, addr)
+        run(Conn.of(ssl), hint)
     }
 
-    private fun run(ssl: SSLSocket, hint: Proto.Peer?, addr: InetAddress) {
-        val cert = ssl.session.peerCertificates.first().encoded
-        val input = BufferedInputStream(ssl.inputStream)
-        ssl.outputStream.apply { write(Proto.bytes(Proto.identity(keys.deviceId, myName, server?.localPort))); flush() }
+    private fun run(conn: Conn, hint: Proto.Peer?) {
+        val cert = conn.peerCert
+        val input = conn.input
+        conn.output.apply { write(Proto.bytes(Proto.identity(keys.deviceId, myName, server?.localPort))); flush() }
         val peer = readIdentity(input)
         if (hint != null && hint.id != peer.id) throw IOException("device id changed")
-        if (peer.id == keys.deviceId) return ssl.close()
+        if (peer.id == keys.deviceId) return conn.close()
 
         val dev = devices.getOrPut(peer.id) { Device(peer.id, peer.name, peer.type) }
         val link: Link
         synchronized(dev) {
             val pinned = dev.trustedCert
-            if (dev.link != null || (pinned != null && !pinned.contentEquals(cert))) {
-                if (pinned != null && !pinned.contentEquals(cert)) Log.w(TAG, "${peer.name}: certificate changed, refusing")
-                return ssl.close()
+            if (pinned != null && !pinned.contentEquals(cert)) {
+                Log.w(TAG, "${peer.name}: certificate changed, refusing")
+                return conn.close()
             }
+            val old = dev.link
+            // Wi-Fi replaces Bluetooth (faster, carries files); otherwise keep the first link.
+            if (old != null && !(old.bluetooth && !conn.bluetooth)) return conn.close()
+            old?.close()
             dev.name = peer.name
             dev.type = peer.type
-            link = Link(dev, ssl, cert, addr)
+            link = Link(dev, conn)
             dev.link = link
         }
-        ssl.soTimeout = 0
-        ssl.keepAlive = true
+        conn.ready()
         Log.i(TAG, "${peer.name} connected")
         changed()
         if (dev.paired) onPairedLink(dev)
@@ -426,6 +484,7 @@ class Core(private val ctx: Context) {
         val link = dev.link
         try {
             if (link == null) throw IOException(ctx.getString(R.string.no_computer))
+            if (link.addr == null) throw IOException(ctx.getString(R.string.files_need_wifi))
             val ss = (Proto.PAYLOAD_MIN..Proto.PAYLOAD_MAX).firstNotNullOfOrNull { port ->
                 runCatching { ServerSocket(port) }.getOrNull()
             } ?: ServerSocket(0)
@@ -458,8 +517,8 @@ class Core(private val ctx: Context) {
         val port = p.optJSONObject("payloadTransferInfo")?.optInt("port", 0) ?: 0
         val size = p.optLong("payloadSize", -1)
         when {
-            body.has("filename") && port in 1..65535 && size >= 0 ->
-                pool.execute { download(dev, link, port, size, Proto.safeFilename(body.optString("filename"))) }
+            body.has("filename") && port in 1..65535 && size >= 0 && link.addr != null ->
+                pool.execute { download(dev, link, link.addr!!, port, size, Proto.safeFilename(body.optString("filename"))) }
             body.has("url") -> {
                 val url = body.optString("url")
                 if (!(url.startsWith("http://") || url.startsWith("https://"))) return
@@ -474,10 +533,10 @@ class Core(private val ctx: Context) {
         }
     }
 
-    private fun download(dev: Device, link: Link, port: Int, size: Long, name: String) {
+    private fun download(dev: Device, link: Link, addr: InetAddress, port: Int, size: Long, name: String) {
         try {
-            val sock = Socket().apply { connect(InetSocketAddress(link.addr, port), 10_000) }
-            val ssl = keys.ssl.socketFactory.createSocket(sock, link.addr.hostAddress, port, true) as SSLSocket
+            val sock = Socket().apply { connect(InetSocketAddress(addr, port), 10_000) }
+            val ssl = keys.ssl.socketFactory.createSocket(sock, addr.hostAddress, port, true) as SSLSocket
             ssl.useClientMode = true
             ssl.soTimeout = 30_000
             ssl.use {

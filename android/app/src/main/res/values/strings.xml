@@ -37,4 +37,8 @@
     <string name="add_by_ip">Add a computer by address</string>
     <string name="connect">Connect</string>
     <string name="refresh">Search again</string>
+    <string name="need_bluetooth">Allow Bluetooth so computers can reach this phone when there is no shared Wi-Fi.</string>
+    <string name="allow_bluetooth">Allow Bluetooth</string>
+    <string name="state_bluetooth">paired, connected over Bluetooth</string>
+    <string name="files_need_wifi">Files need Wi-Fi; this computer is linked over Bluetooth</string>
 </resources>
