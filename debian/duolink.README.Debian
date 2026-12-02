@@ -1,0 +1,6 @@
+Start the service for your user with:
+
+  systemctl --user enable --now duolinkd
+
+Then open KDE Connect or Duolink on your phone and run `duolink devices`.
+Allow UDP 1716 and TCP 1716-1764 in your firewall if it is enabled.

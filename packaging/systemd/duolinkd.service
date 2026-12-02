@@ -1,0 +1,19 @@
+[Unit]
+Description=Duolink phone link service
+Documentation=https://github.com/KriShna-Sy/DuoLink
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/duolinkd
+Restart=on-failure
+RestartSec=5
+# The service only needs the network and its own config folder.
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+SystemCallArchitectures=native
+MemoryMax=64M
+
+[Install]
+WantedBy=default.target

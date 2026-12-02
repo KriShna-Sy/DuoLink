@@ -1,0 +1,27 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --all
+      - name: Size budget (release binaries under 4 MB together)
+        run: |
+          cargo build --release
+          size=$(stat -c %s target/release/duolinkd target/release/duolink | paste -sd+ | bc)
+          echo "release binaries: $size bytes"
+          test "$size" -lt 4194304

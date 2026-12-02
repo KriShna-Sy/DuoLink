@@ -1,0 +1,367 @@
+//! Wire format for Duolink.
+//!
+//! Duolink speaks the KDE Connect protocol (version 8): newline-terminated JSON
+//! packets, exchanged over TLS after a plaintext identity handshake. This crate
+//! holds only data types and pure functions, with no I/O, so it can be shared
+//! by the daemon, the CLI and tests.
+
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const PROTOCOL_VERSION: u32 = 8;
+pub const UDP_PORT: u16 = 1716;
+pub const TCP_PORT_MIN: u16 = 1716;
+pub const TCP_PORT_MAX: u16 = 1764;
+/// Largest identity packet accepted before TLS is up.
+pub const MAX_IDENTITY_SIZE: usize = 8 * 1024;
+/// Largest packet accepted on an established link.
+pub const MAX_PACKET_SIZE: usize = 4 * 1024 * 1024;
+/// Longest device name we keep.
+pub const MAX_NAME_CHARS: usize = 32;
+
+/// Packet type strings.
+pub mod kind {
+    pub const IDENTITY: &str = "kdeconnect.identity";
+    pub const PAIR: &str = "kdeconnect.pair";
+    pub const PING: &str = "kdeconnect.ping";
+    pub const BATTERY: &str = "kdeconnect.battery";
+}
+
+#[derive(Debug)]
+pub enum Error {
+    Json(serde_json::Error),
+    WrongType { expected: &'static str, got: String },
+    Invalid(&'static str),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Json(e) => write!(f, "malformed packet: {e}"),
+            Error::WrongType { expected, got } => write!(f, "expected {expected}, got {got}"),
+            Error::Invalid(what) => write!(f, "invalid packet: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<serde_json::Error> for Error {
+    fn from(e: serde_json::Error) -> Self {
+        Error::Json(e)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Packet {
+    pub id: i64,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub body: Map<String, Value>,
+    #[serde(
+        rename = "payloadSize",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payload_size: Option<i64>,
+    #[serde(
+        rename = "payloadTransferInfo",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payload_transfer_info: Option<Map<String, Value>>,
+}
+
+fn now_millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// Seconds since the Unix epoch, used for pairing timestamps.
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+impl Packet {
+    /// Builds a packet from any serializable body. A body that does not
+    /// serialize to a JSON object becomes an empty body.
+    pub fn new<B: Serialize>(kind: &str, body: &B) -> Self {
+        let body = match serde_json::to_value(body) {
+            Ok(Value::Object(map)) => map,
+            _ => Map::new(),
+        };
+        Packet {
+            id: now_millis(),
+            kind: kind.to_owned(),
+            body,
+            payload_size: None,
+            payload_transfer_info: None,
+        }
+    }
+
+    /// Serializes to one line, newline included.
+    pub fn to_line(&self) -> Vec<u8> {
+        let mut out = serde_json::to_vec(self).expect("packet serializes");
+        out.push(b'\n');
+        out
+    }
+
+    /// Parses one line (with or without the trailing newline).
+    pub fn from_line(line: &[u8]) -> Result<Self> {
+        Ok(serde_json::from_slice(line)?)
+    }
+
+    pub fn body_as<T: DeserializeOwned>(&self) -> Result<T> {
+        Ok(serde_json::from_value(Value::Object(self.body.clone()))?)
+    }
+
+    /// Parses the body as `T` after checking the packet type.
+    pub fn expect<T: DeserializeOwned>(&self, kind: &'static str) -> Result<T> {
+        if self.kind != kind {
+            return Err(Error::WrongType {
+                expected: kind,
+                got: self.kind.clone(),
+            });
+        }
+        self.body_as()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Identity {
+    pub device_id: String,
+    pub device_name: String,
+    pub device_type: String,
+    pub protocol_version: u32,
+    #[serde(default)]
+    pub incoming_capabilities: Vec<String>,
+    #[serde(default)]
+    pub outgoing_capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tcp_port: Option<u16>,
+}
+
+impl Identity {
+    /// Parses and validates an identity packet received from the network.
+    pub fn from_packet(packet: &Packet) -> Result<Self> {
+        let mut id: Identity = packet.expect(kind::IDENTITY)?;
+        if !is_valid_device_id(&id.device_id) {
+            return Err(Error::Invalid("device id"));
+        }
+        id.device_name = sanitize_name(&id.device_name);
+        if id.device_name.is_empty() {
+            return Err(Error::Invalid("device name"));
+        }
+        if !matches!(
+            id.device_type.as_str(),
+            "desktop" | "laptop" | "phone" | "tablet" | "tv"
+        ) {
+            id.device_type = "desktop".into();
+        }
+        Ok(id)
+    }
+
+    pub fn to_packet(&self) -> Packet {
+        Packet::new(kind::IDENTITY, self)
+    }
+}
+
+/// Device ids end up in file names and log lines, so only a safe alphabet is
+/// accepted. KDE Connect v8 ids are 32 to 38 characters of `[A-Za-z0-9_]`;
+/// older peers used shorter hex ids, so the range is wider here.
+pub fn is_valid_device_id(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// Removes control and markup characters and shortens a peer-supplied name.
+pub fn sanitize_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control() && !matches!(c, '"' | '\'' | '<' | '>' | '&' | '\\'))
+        .take(MAX_NAME_CHARS)
+        .collect::<String>()
+        .trim()
+        .to_owned()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pair {
+    pub pair: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Ping {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Battery {
+    pub current_charge: i32,
+    pub is_charging: bool,
+    #[serde(default)]
+    pub threshold_event: i32,
+}
+
+/// The short code both users compare before accepting a pairing request.
+///
+/// SHA-256 over both public keys (larger one first) and the pairing request's
+/// timestamp, first 8 hex digits, upper case. This follows KDE Connect's
+/// published algorithm; it still needs checking against a real KDE Connect peer.
+pub fn verification_key(our_spki: &[u8], their_spki: &[u8], timestamp: Option<u64>) -> String {
+    let (a, b) = if our_spki >= their_spki {
+        (our_spki, their_spki)
+    } else {
+        (their_spki, our_spki)
+    };
+    let mut h = Sha256::new();
+    h.update(a);
+    h.update(b);
+    if let Some(ts) = timestamp {
+        h.update(ts.to_string().as_bytes());
+    }
+    h.finalize()
+        .iter()
+        .take(4)
+        .map(|b| format!("{b:02X}"))
+        .collect()
+}
+
+/// Reads one DER element: returns (tag, header length, content length).
+fn der_header(d: &[u8]) -> Option<(u8, usize, usize)> {
+    let tag = *d.first()?;
+    let first = *d.get(1)? as usize;
+    if first < 0x80 {
+        return Some((tag, 2, first));
+    }
+    let n = first & 0x7f;
+    if n == 0 || n > 4 {
+        return None;
+    }
+    let mut len = 0usize;
+    for i in 0..n {
+        len = (len << 8) | *d.get(2 + i)? as usize;
+    }
+    Some((tag, 2 + n, len))
+}
+
+/// Returns the next DER element (whole, header included) and the rest.
+fn der_next(d: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (tag, hl, cl) = der_header(d)?;
+    let end = hl.checked_add(cl)?;
+    if end > d.len() {
+        return None;
+    }
+    Some((tag, &d[..end], &d[end..]))
+}
+
+fn der_content(elem: &[u8]) -> Option<&[u8]> {
+    let (_, hl, _) = der_header(elem)?;
+    elem.get(hl..)
+}
+
+/// Extracts the SubjectPublicKeyInfo element from an X.509 certificate in DER.
+/// A tiny walker instead of a full X.509 parser keeps the dependency list short.
+pub fn spki_from_cert(cert_der: &[u8]) -> Option<&[u8]> {
+    let (tag, cert, _) = der_next(cert_der)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let (tag, tbs, _) = der_next(der_content(cert)?)?;
+    if tag != 0x30 {
+        return None;
+    }
+    let mut rest = der_content(tbs)?;
+    let (tag, _, after) = der_next(rest)?;
+    if tag == 0xA0 {
+        rest = after; // explicit version
+    }
+    // serial, signature algorithm, issuer, validity, subject
+    for _ in 0..5 {
+        let (_, _, after) = der_next(rest)?;
+        rest = after;
+    }
+    let (tag, spki, _) = der_next(rest)?;
+    (tag == 0x30).then_some(spki)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_kde_connect_identity() {
+        let line = br#"{"id":1733150000000,"type":"kdeconnect.identity","body":{"deviceId":"6d9f6a4b_1c2d_4e5f_8a9b_0c1d2e3f4a5b","deviceName":"Pixel 8","deviceType":"phone","protocolVersion":8,"incomingCapabilities":["kdeconnect.ping"],"outgoingCapabilities":["kdeconnect.battery"],"tcpPort":1716}}"#;
+        let p = Packet::from_line(line).unwrap();
+        let id = Identity::from_packet(&p).unwrap();
+        assert_eq!(id.device_name, "Pixel 8");
+        assert_eq!(id.tcp_port, Some(1716));
+        assert_eq!(id.protocol_version, 8);
+    }
+
+    #[test]
+    fn rejects_bad_ids_and_cleans_names() {
+        assert!(!is_valid_device_id("../../etc/passwd"));
+        assert!(!is_valid_device_id("short"));
+        assert!(is_valid_device_id("abcdef0123456789"));
+        assert_eq!(sanitize_name("  <b>Phone\n\"x\"</b> "), "bPhonex/b");
+        assert_eq!(sanitize_name(&"a".repeat(100)).len(), MAX_NAME_CHARS);
+    }
+
+    #[test]
+    fn packet_round_trip() {
+        let p = Packet::new(
+            kind::PING,
+            &Ping {
+                message: Some("hi".into()),
+            },
+        );
+        let line = p.to_line();
+        assert_eq!(*line.last().unwrap(), b'\n');
+        let q = Packet::from_line(&line).unwrap();
+        assert_eq!(p, q);
+        assert_eq!(
+            q.expect::<Ping>(kind::PING).unwrap().message.as_deref(),
+            Some("hi")
+        );
+        assert!(q.expect::<Pair>(kind::PAIR).is_err());
+    }
+
+    #[test]
+    fn verification_key_is_symmetric() {
+        let a = b"key-a".as_slice();
+        let b = b"key-b".as_slice();
+        let k1 = verification_key(a, b, Some(1700000000));
+        let k2 = verification_key(b, a, Some(1700000000));
+        assert_eq!(k1, k2);
+        assert_eq!(k1.len(), 8);
+        assert_ne!(k1, verification_key(a, b, Some(1700000001)));
+    }
+
+    #[test]
+    fn extracts_spki_from_generated_cert() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec!["x".into()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let spki = spki_from_cert(cert.der()).unwrap();
+        use rcgen::PublicKeyData;
+        assert_eq!(spki, key.subject_public_key_info().as_slice());
+        assert!(spki_from_cert(b"\x30\x05junk").is_none());
+    }
+}

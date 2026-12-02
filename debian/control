@@ -1,0 +1,34 @@
+Source: duolink
+Section: net
+Priority: optional
+Maintainer: Vaasudav <maintainer@example.invalid>
+Build-Depends: debhelper-compat (= 13),
+               dh-sequence-cargo,
+               cargo,
+               rustc (>= 1.88),
+               librust-tokio-dev,
+               librust-rustls-dev,
+               librust-tokio-rustls-dev,
+               librust-rustls-pki-types-dev,
+               librust-rcgen-dev,
+               librust-serde-dev,
+               librust-serde-json-dev,
+               librust-sha2-dev,
+               librust-socket2-dev,
+               librust-uuid-dev
+Standards-Version: 4.7.2
+Homepage: https://github.com/KriShna-Sy/DuoLink
+Vcs-Git: https://github.com/KriShna-Sy/DuoLink.git
+Vcs-Browser: https://github.com/KriShna-Sy/DuoLink
+Rules-Requires-Root: no
+
+Package: duolink
+Architecture: linux-any
+Depends: ${misc:Depends}, ${shlibs:Depends}
+Description: link your Android phone with your Linux desktop
+ Duolink connects a Linux computer with an Android phone over the local
+ network, with an encrypted link and code-confirmed pairing. It speaks the
+ KDE Connect protocol, so it also works with the KDE Connect Android app.
+ .
+ This package contains the duolinkd user service and the duolink command
+ line tool.

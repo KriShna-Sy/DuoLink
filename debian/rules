@@ -1,0 +1,11 @@
+#!/usr/bin/make -f
+# Draft: builds against Debian's packaged Rust crates (no network, no vendoring).
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+
+%:
+	dh $@ --buildsystem=cargo
+
+override_dh_auto_install:
+	install -Dm755 target/$(DEB_HOST_RUST_TYPE)/release/duolinkd debian/duolink/usr/bin/duolinkd
+	install -Dm755 target/$(DEB_HOST_RUST_TYPE)/release/duolink debian/duolink/usr/bin/duolink
+	install -Dm644 packaging/systemd/duolinkd.service debian/duolink/usr/lib/systemd/user/duolinkd.service
