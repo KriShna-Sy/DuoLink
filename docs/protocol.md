@@ -40,6 +40,12 @@ Newline-terminated JSON: `{"id": <ms timestamp>, "type": "...", "body": {...}}`.
 | `kdeconnect.clipboard` | content | both |
 | `kdeconnect.clipboard.connect` | content, timestamp (ms; 0 = nothing to sync) | both, on connect |
 | `kdeconnect.share.request` | filename + payload, or url, or text | both |
+| `kdeconnect.telephony` | event (ringing, talking, missedCall), phoneNumber, contactName, isCancel | phone |
+| `kdeconnect.telephony.request_mute` | (empty) | computer |
+| `kdeconnect.sms.request_conversations` | (empty): newest message of every thread | computer |
+| `kdeconnect.sms.request_conversation` | threadID, numberToRequest | computer |
+| `kdeconnect.sms.messages` | messages: [{_id, thread_id, body, addresses [{address, name}], date, type, read}], version 2 | phone |
+| `kdeconnect.sms.request` | addresses [{address}], messageBody, version 2 | computer |
 
 Packets other than `pair` from unpaired devices are ignored. Lines over 4 MiB
 (8 KiB before TLS) drop the connection.
@@ -53,6 +59,17 @@ ends check the certificate equals the main link's. Files are written to a
 hidden `.name.duolink-part` file and renamed when complete; names are
 stripped of paths and control characters, and an existing file is never
 overwritten (`photo (2).jpg`). Only http and https links are accepted.
+
+## Calls and SMS
+
+Android reports a ringing call twice, the second time with the number, so
+the computer replaces its call notification rather than stacking two. A
+call that was ringing and ends without being answered becomes `missedCall`.
+`name` in SMS addresses is a Duolink addition (the phone's contact name);
+KDE Connect ignores it. SMS is kept in the computer's memory only, at most
+200 messages per thread and 500 threads. The phone reports new and sent
+texts through a content observer. Only single-recipient SMS can be sent;
+MMS is not covered yet.
 
 ## Bluetooth (Duolink only)
 
@@ -82,4 +99,5 @@ as 8 upper-case hex digits.
 - [ ] Simultaneous connection from both sides does not drop both links
 - [ ] Notifications, reply and dismiss with KDE Connect Android
 - [ ] File transfer direction and TLS roles match KDE Connect Android
+- [ ] Calls and SMS with KDE Connect Android (it may send MMS threads too)
 - [ ] Bluetooth: BlueZ connects the profile to the phone, link survives Wi-Fi off/on

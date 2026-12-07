@@ -8,7 +8,7 @@ cloud service.
 It speaks the [KDE Connect](https://kdeconnect.kde.org/) protocol (version 8),
 so the desktop side also works today with the KDE Connect Android app.
 
-**Status: early development (milestone 3).** What works now:
+**Status: early development (milestone 5).** What works now:
 
 - Finding devices on the local network (UDP 1716), or connecting by IP
 - Encrypted link (TLS 1.2/1.3 with per-device certificates)
@@ -19,6 +19,11 @@ so the desktop side also works today with the KDE Connect Android app.
 - Sending and receiving files, links and text (files go to your Downloads
   folder and never overwrite existing ones)
 - Ping and battery level
+- Calls: "Incoming call from …" on the desktop with a Mute ringer button, and
+  missed-call alerts
+- Text messages: read your SMS conversations and reply or start new ones
+  from the computer (the phone sends them; MMS and group texts not yet)
+- Bluetooth fallback when there is no shared Wi-Fi (everything but files)
 
 ## Design goals
 
@@ -45,6 +50,8 @@ cargo build --release
 ./target/release/duolink reply <id> <notification> "on my way"
 ./target/release/duolink share <id> ~/Pictures/photo.jpg
 ./target/release/duolink clipboard <id>
+./target/release/duolink messages <id>          # SMS conversations
+./target/release/duolink sms <id> +15550100 "running late"
 ./target/release/duolink-gtk         # the window
 ```
 
@@ -54,6 +61,14 @@ The window shows each phone with its battery, pairing with the code to
 compare, the phone's notifications (reply and dismiss), received files and
 links, and buttons to send a file, the clipboard or a ping. It only talks to
 the service, so you can close it any time.
+
+![Messages in the window](docs/screenshots/messages-list.png)
+![A conversation](docs/screenshots/messages-thread.png)
+
+Calls ringing on the phone show at the top with Mute ringer. Messages lists
+your SMS conversations (newest first, unread counts); open one to read it and
+reply. Texts are kept in the service's memory only, never written to disk on
+the computer; the phone stays the source of truth.
 
 For the clipboard, install `wl-clipboard` (Wayland, Ubuntu's default) or
 `xclip` (X11). GNOME on Wayland does not let background apps watch the
@@ -101,7 +116,7 @@ systemctl --user enable --now duolinkd
 2. **Daily use:** notification mirroring and reply, shared clipboard, file and link sharing (done)
 3. **Android app:** Kotlin, no Google Play Services (done; F-Droid submission to come)
 4. **Bluetooth:** RFCOMM link when there is no shared Wi-Fi (done; messages only, files need Wi-Fi)
-5. **Phone Link window:** GTK4 window (first version done); SMS conversations, call alerts and photos to come
+5. **Phone Link window:** GTK4 window, SMS conversations and call alerts (done); photos and MMS to come
 6. **Extras:** call audio through the PC, remote input, phone storage browsing
 
 So far everything is tested between two Duolink instances and between the
