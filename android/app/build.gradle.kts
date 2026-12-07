@@ -45,4 +45,8 @@ android {
     }
 }
 
-// No AndroidX, no Play Services: only the Kotlin standard library.
+// No AndroidX, no Play Services: only the Kotlin standard library, plus
+// ZXing's core QR decoder (Apache-2.0, pure Java; R8 keeps only what is used).
+dependencies {
+    implementation("com.google.zxing:core:3.5.3")
+}

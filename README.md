@@ -12,7 +12,8 @@ so the desktop side also works today with the KDE Connect Android app.
 
 - Finding devices on the local network (UDP 1716), or connecting by IP
 - Encrypted link (TLS 1.2/1.3 with per-device certificates)
-- Pairing confirmed by an 8-character code shown on both sides
+- Pairing by scanning a QR code on the computer, or by comparing an
+  8-character code shown on both sides
 - Phone notifications on the desktop, with "Dismiss on phone" and quick reply
 - Shared clipboard: the phone's copies land on the desktop clipboard;
   `duolink clipboard <id>` sends the desktop clipboard to the phone

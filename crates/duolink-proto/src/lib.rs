@@ -221,6 +221,14 @@ pub struct Pair {
     pub pair: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<u64>,
+    /// Duolink extension: the one-time token from a scanned pairing QR code.
+    /// It proves the phone saw this computer's screen, so no code check is needed.
+    #[serde(
+        rename = "duolinkToken",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub token: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

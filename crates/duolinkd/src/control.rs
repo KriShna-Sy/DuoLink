@@ -95,6 +95,7 @@ async fn handle(app: &Shared, req: Request) -> Result<Value, String> {
     let id = || req.id.as_deref().ok_or_else(|| "missing id".to_string());
     match req.cmd.as_str() {
         "devices" => Ok(app.cmd_devices()),
+        "qr" => app.cmd_qr(),
         "pair" => app.cmd_pair(id()?),
         "accept" => app.cmd_accept(id()?),
         "reject" => app.cmd_reject(id()?),

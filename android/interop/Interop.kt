@@ -4,6 +4,7 @@
 import io.github.krishnasy.duolink.EngineTls
 import io.github.krishnasy.duolink.KeyMaker
 import io.github.krishnasy.duolink.Proto
+import io.github.krishnasy.duolink.QrLink
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -48,6 +49,7 @@ fun main(args: Array<String>) {
     val cert = KeyMaker.certificate(m.cert)
     val ssl = KeyMaker.ssl(cert, m.key)
     if (mode == "bluetooth") return bluetooth(ctl, daemonPort, m, cert, ssl)
+    if (mode == "qr") return qr(ctl, m, ssl)
     val myListen = ServerSocket(0)
     val identity = Proto.identity(m.id, "InteropPhone", myListen.localPort)
 
@@ -218,6 +220,41 @@ fun bluetooth(ctl: String, daemonPort: Int, m: KeyMaker.Material, cert: X509Cert
     runCatching { while (Proto.readLine(input, Proto.MAX_PACKET) != null) Unit }
     check(true, "old Bluetooth link closed")
     check(dev()?.optBoolean("paired") == true, "still paired after switching")
+    println("ALL OK")
+    exitProcess(0)
+}
+
+/**
+ * QR pairing as ScanActivity + Core.pairByQr do it: parse the computer's QR
+ * link, dial an address from it, check the certificate fingerprint, and pair
+ * with the one-time token, with no code to compare.
+ */
+fun qr(ctl: String, m: KeyMaker.Material, ssl: SSLContext) {
+    val uri = control(ctl, JSONObject().put("cmd", "qr")).getJSONObject("result").getString("uri")
+    val q = QrLink.parse(uri)
+    check(q != null && q.addrs.isNotEmpty(), "phone parses the QR link: $uri")
+    check(QrLink.parse(uri.replace("duolink://", "https://")) == null, "other links are not taken for pairing codes")
+    val (host, port) = q!!.addrs.first()
+    val identity = Proto.identity(m.id, "InteropPhone", null)
+    val s = Socket().apply { connect(InetSocketAddress(host, port), 5000) }
+    s.getOutputStream().write(Proto.bytes(identity))
+    val t = (ssl.socketFactory.createSocket(s, host, port, true) as SSLSocket).apply {
+        useClientMode = false; needClientAuth = true; startHandshake()
+    }
+    check(q.matches(t.session.peerCertificates.first().encoded), "certificate matches the QR fingerprint")
+    check(!q.matches(ByteArray(10)), "a different certificate does not match")
+    val input = BufferedInputStream(t.inputStream)
+    val out = BufferedOutputStream(t.outputStream)
+    fun send(p: JSONObject) { out.write(Proto.bytes(p)); out.flush() }
+    send(identity)
+    while (JSONObject(Proto.readLine(input, Proto.MAX_PACKET)!!).optString("type") != Proto.IDENTITY) Unit
+    check(q.id == JSONObject(control(ctl, JSONObject().put("cmd", "devices")).toString())
+        .getJSONObject("result").getJSONObject("self").getString("id"), "QR names this computer")
+    send(Proto.packet(Proto.PAIR, JSONObject().put("pair", true).put("timestamp", 1).put("duolinkToken", q.token)))
+    while (true) {
+        val p = JSONObject(Proto.readLine(input, Proto.MAX_PACKET) ?: error("closed"))
+        if (p.optString("type") == Proto.PAIR) { check(p.getJSONObject("body").optBoolean("pair"), "computer accepts the QR token"); break }
+    }
     println("ALL OK")
     exitProcess(0)
 }

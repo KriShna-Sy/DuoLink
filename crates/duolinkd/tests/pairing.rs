@@ -423,3 +423,88 @@ fn calls_and_text_messages() {
         json!({"cmd": "sms", "id": a_id, "thread": 1, "message": "  "})
     )));
 }
+
+#[test]
+fn qr_code_pairs_without_a_code_check() {
+    let (ua, ta, ub, tb) = (free_port(), free_port(), free_port(), free_port());
+    let (an, bn) = (format!("Alpha{ua}"), format!("Beta{ub}"));
+    let a = start(&an, ua, ta, ub);
+    let b = start(&bn, ub, tb, ua);
+    wait_for(
+        || device(&a.sock, &bn).is_some_and(|d| d["connected"] == true),
+        "link",
+    );
+    wait_for(
+        || device(&b.sock, &an).is_some_and(|d| d["connected"] == true),
+        "link",
+    );
+    let b_id = s(&device(&a.sock, &bn).unwrap()["id"]);
+    let a_id = s(&device(&b.sock, &an).unwrap()["id"]);
+
+    // Alpha shows a QR code; its link carries the id, fingerprint and token.
+    let qr = call(&a.sock, json!({"cmd": "qr"}));
+    let uri = s(&qr["result"]["uri"]);
+    assert!(uri.starts_with("duolink://pair?v=1&id="), "{uri}");
+    assert!(uri.contains(&a_id));
+    let token = uri
+        .split("token=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        uri.split("fp=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap()
+            .len(),
+        64
+    );
+
+    let pair = |t: &str| json!({"id": 1, "type": "kdeconnect.pair", "body": {"pair": true, "timestamp": 1, "duolinkToken": t}});
+    // A wrong token is an ordinary request that waits for the code check.
+    call(
+        &b.sock,
+        json!({"cmd": "raw", "id": a_id, "packet": pair("nope")}),
+    );
+    wait_for(
+        || device(&a.sock, &bn).is_some_and(|d| d["pairing"] == "incoming"),
+        "plain request",
+    );
+    assert_eq!(device(&a.sock, &bn).unwrap()["paired"], false);
+    call(&a.sock, json!({"cmd": "reject", "id": b_id}));
+
+    // The right token pairs at once.
+    call(
+        &b.sock,
+        json!({"cmd": "raw", "id": a_id, "packet": pair(&token)}),
+    );
+    wait_for(
+        || device(&a.sock, &bn).is_some_and(|d| d["paired"] == true),
+        "paired by QR",
+    );
+
+    // Tokens are single use.
+    call(&a.sock, json!({"cmd": "unpair", "id": b_id}));
+    wait_for(
+        || device(&a.sock, &bn).is_some_and(|d| d["paired"] == false),
+        "unpaired",
+    );
+    call(
+        &b.sock,
+        json!({"cmd": "raw", "id": a_id, "packet": pair(&token)}),
+    );
+    wait_for(
+        || device(&a.sock, &bn).is_some_and(|d| d["pairing"] == "incoming"),
+        "reused token needs the code check",
+    );
+    assert_eq!(device(&a.sock, &bn).unwrap()["paired"], false);
+}
+
+fn s(v: &Value) -> String {
+    v.as_str().unwrap_or_default().to_owned()
+}

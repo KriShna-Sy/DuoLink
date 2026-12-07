@@ -141,6 +141,8 @@ pub struct App {
     pub desktop: Desktop,
     /// Wakes the Bluetooth dialer (a link dropped, or the user asked to search).
     pub bt_kick: tokio::sync::Notify,
+    /// One-time tokens from pairing QR codes shown in the window, with when they were made.
+    qr_tokens: Mutex<Vec<(String, Instant)>>,
     state: Mutex<State>,
 }
 
@@ -165,6 +167,7 @@ impl App {
             tcp_port: AtomicU16::new(0),
             desktop: Desktop::new(cfg.desktop),
             bt_kick: tokio::sync::Notify::new(),
+            qr_tokens: Mutex::new(Vec::new()),
             state: Mutex::new(state),
             cfg,
         }))
@@ -562,9 +565,29 @@ impl App {
                     &Pair {
                         pair: true,
                         timestamp: None,
+                        token: None,
                     },
                 ),
             );
+            return;
+        }
+        if let Some(token) = &p.token
+            && self.take_qr_token(token)
+        {
+            // The phone scanned our QR code (and checked our certificate against it).
+            info!("{} paired by QR code", dev.name);
+            let _ = Self::send_locked(
+                dev,
+                Packet::new(
+                    kind::PAIR,
+                    &Pair {
+                        pair: true,
+                        timestamp: None,
+                        token: None,
+                    },
+                ),
+            );
+            self.trust(id, dev);
             return;
         }
         match dev.pair {
@@ -579,6 +602,42 @@ impl App {
                 );
             }
         }
+    }
+
+    /// Uses up a QR token if it is one we issued in the last [`QR_TTL`].
+    fn take_qr_token(&self, token: &str) -> bool {
+        let mut tokens = self.qr_tokens.lock().unwrap_or_else(|p| p.into_inner());
+        tokens.retain(|(_, made)| made.elapsed() < QR_TTL);
+        let before = tokens.len();
+        // Compare every entry in full so timing says nothing about near misses.
+        tokens.retain(|(t, _)| !constant_eq(t.as_bytes(), token.as_bytes()));
+        tokens.len() != before
+    }
+
+    /// A pairing link for the window to show as a QR code:
+    /// `duolink://pair?id=…&name=…&fp=…&token=…&addr=ip:port`.
+    pub fn cmd_qr(&self) -> Result<Value, String> {
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        {
+            let mut tokens = self.qr_tokens.lock().unwrap_or_else(|p| p.into_inner());
+            tokens.retain(|(_, made)| made.elapsed() < QR_TTL);
+            tokens.truncate(4);
+            tokens.push((token.clone(), Instant::now()));
+        }
+        let fp = hex(ring::digest::digest(&ring::digest::SHA256, &self.cfg.cert).as_ref());
+        let port = self.tcp_port.load(Ordering::Relaxed);
+        let mut uri = format!(
+            "duolink://pair?v=1&id={}&name={}&fp={fp}&token={token}",
+            self.cfg.device_id,
+            percent(&self.cfg.device_name)
+        );
+        let addrs = crate::discovery::local_ips();
+        if !addrs.is_empty() {
+            let list: Vec<String> = addrs.iter().map(|ip| format!("{ip}:{port}")).collect();
+            uri.push_str("&addr=");
+            uri.push_str(&percent(&list.join(",")));
+        }
+        Ok(json!({ "uri": uri, "seconds": QR_TTL.as_secs() }))
     }
 
     fn code(&self, dev: &Device) -> Option<String> {
@@ -618,6 +677,7 @@ impl App {
                     &Pair {
                         pair: true,
                         timestamp: Some(ts),
+                        token: None,
                     },
                 ),
             )?;
@@ -643,6 +703,7 @@ impl App {
                     &Pair {
                         pair: true,
                         timestamp: None,
+                        token: None,
                     },
                 ),
             )?;
@@ -663,6 +724,7 @@ impl App {
                     &Pair {
                         pair: false,
                         timestamp: None,
+                        token: None,
                     },
                 ),
             );
@@ -683,6 +745,7 @@ impl App {
                     &Pair {
                         pair: false,
                         timestamp: None,
+                        token: None,
                     },
                 ),
             );
@@ -879,7 +942,8 @@ impl App {
             return Err("raw packets are disabled".into());
         }
         let pkt: Packet = serde_json::from_value(packet).map_err(|e| e.to_string())?;
-        self.send(id, pkt)?;
+        // Tests only: may also send to unpaired devices (pairing packets).
+        self.with_device(id, |dev| Self::send_locked(dev, pkt))?;
         Ok(Value::Null)
     }
 
@@ -953,4 +1017,24 @@ fn is_phone_address(a: &str) -> bool {
     (3..=20).contains(&digits)
         && a.chars()
             .all(|c| c.is_ascii_digit() || " +-().".contains(c))
+}
+
+/// How long a pairing QR code stays valid.
+const QR_TTL: Duration = Duration::from_secs(300);
+
+fn constant_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Percent-encodes everything but unreserved URI characters.
+fn percent(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }

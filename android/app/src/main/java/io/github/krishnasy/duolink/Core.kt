@@ -305,6 +305,7 @@ class Core(private val ctx: Context) {
         Log.i(TAG, "${peer.name} connected")
         changed()
         if (dev.paired) onPairedLink(dev)
+        checkQr(dev)
         try {
             while (true) {
                 val line = Proto.readLine(input, Proto.MAX_PACKET) ?: break
@@ -334,14 +335,44 @@ class Core(private val ctx: Context) {
         return Proto.verificationKey(keys.spki, theirs, dev.pairTs)
     }
 
-    fun requestPair(dev: Device) {
+    fun requestPair(dev: Device, qrToken: String? = null) {
         val link = dev.link ?: return
-        if (dev.paired || dev.pair == PairState.INCOMING) return
+        if (dev.paired || (dev.pair == PairState.INCOMING && qrToken == null)) return
         dev.pairTs = System.currentTimeMillis() / 1000
         dev.pairAt = System.currentTimeMillis()
         dev.pair = PairState.REQUESTED
-        link.send(Proto.packet(Proto.PAIR, JSONObject().put("pair", true).put("timestamp", dev.pairTs)))
+        val body = JSONObject().put("pair", true).put("timestamp", dev.pairTs)
+        if (qrToken != null) body.put("duolinkToken", qrToken)
+        link.send(Proto.packet(Proto.PAIR, body))
         changed()
+    }
+
+    // ---------------- QR pairing ----------------
+
+    /** The computer whose QR code was scanned last; pairing waits for its link. */
+    @Volatile private var pendingQr: QrLink? = null
+
+    /** Connects to the computer from a scanned QR code and pairs with it. */
+    fun pairByQr(q: QrLink) {
+        pendingQr = q
+        devices[q.id]?.takeIf { it.connected }?.let { return checkQr(it) }
+        for ((host, port) in q.addrs) pool.execute {
+            runCatching { connect(InetAddress.getByName(host), port, null) }.onFailure { Log.d(TAG, "qr connect $host: $it") }
+        }
+        announce()
+    }
+
+    /** The link is up: pair only if its certificate is the one the QR code named. */
+    private fun checkQr(dev: Device) {
+        val q = pendingQr?.takeIf { it.id == dev.id } ?: return
+        val cert = dev.link?.cert ?: return
+        pendingQr = null
+        if (!q.matches(cert)) {
+            Log.w(TAG, "${dev.name}: certificate does not match the scanned QR code")
+            return notifyText(ctx.getString(R.string.qr_mismatch))
+        }
+        if (dev.paired) return notifyText(ctx.getString(R.string.qr_already, dev.name))
+        requestPair(dev, q.token)
     }
 
     fun acceptPair(dev: Device) {
