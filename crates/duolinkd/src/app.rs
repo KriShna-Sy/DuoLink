@@ -35,9 +35,38 @@ pub enum PairState {
     },
 }
 
+/// How a link reaches the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transport {
+    Lan(SocketAddr),
+    /// RFCOMM: messages only, no file payloads.
+    Bluetooth,
+}
+
+impl Transport {
+    pub fn ip(self) -> Option<std::net::IpAddr> {
+        match self {
+            Transport::Lan(a) => Some(a.ip()),
+            Transport::Bluetooth => None,
+        }
+    }
+}
+
+impl std::fmt::Display for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Transport::Lan(a) => write!(f, "{a}"),
+            Transport::Bluetooth => f.write_str("Bluetooth"),
+        }
+    }
+}
+
+pub const FILES_NEED_WIFI: &str =
+    "files need Wi-Fi; this device is connected over Bluetooth, which carries messages only";
+
 pub struct LinkHandle {
     pub link_gen: u64,
-    pub addr: SocketAddr,
+    pub transport: Transport,
     pub cert: Vec<u8>,
     pub tx: mpsc::Sender<Packet>,
 }
@@ -97,6 +126,8 @@ pub struct App {
     pub client_tls: Arc<ClientConfig>,
     pub tcp_port: AtomicU16,
     pub desktop: Desktop,
+    /// Wakes the Bluetooth dialer (a link dropped, or the user asked to search).
+    pub bt_kick: tokio::sync::Notify,
     state: Mutex<State>,
 }
 
@@ -120,6 +151,7 @@ impl App {
             client_tls,
             tcp_port: AtomicU16::new(0),
             desktop: Desktop::new(cfg.desktop),
+            bt_kick: tokio::sync::Notify::new(),
             state: Mutex::new(state),
             cfg,
         }))
@@ -134,18 +166,43 @@ impl App {
         self.cfg.identity((port != 0).then_some(port)).to_packet()
     }
 
-    pub fn is_connected(&self, id: &str) -> bool {
+    /// True when the device has a link that a new link over `t` would not replace.
+    pub fn has_link_better_than(&self, id: &str, t: Transport) -> bool {
         self.lock()
             .devices
             .get(id)
-            .is_some_and(|d| d.link.is_some())
+            .and_then(|d| d.link.as_ref())
+            .is_some_and(|l| !replaces(t, l.transport))
+    }
+
+    pub fn transport(&self, id: &str) -> Option<Transport> {
+        self.lock()
+            .devices
+            .get(id)
+            .and_then(|d| d.link.as_ref())
+            .map(|l| l.transport)
+    }
+
+    /// Paired devices with no link at the moment.
+    pub fn paired_offline(&self) -> usize {
+        self.lock()
+            .devices
+            .values()
+            .filter(|d| d.trusted_cert.is_some() && d.link.is_none())
+            .count()
     }
 
     /// Marks an outgoing connection attempt; false if one is already running
-    /// or the device is connected.
+    /// or the device is connected over the network.
     pub fn begin_connect(&self, id: &str) -> bool {
         let mut st = self.lock();
-        if st.devices.get(id).is_some_and(|d| d.link.is_some()) {
+        // A Bluetooth link does not stop us from trying the network.
+        if st
+            .devices
+            .get(id)
+            .and_then(|d| d.link.as_ref())
+            .is_some_and(|l| l.transport != Transport::Bluetooth)
+        {
             return false;
         }
         st.connecting.insert(id.to_owned())
@@ -159,7 +216,7 @@ impl App {
     pub fn attach(
         &self,
         peer: &Identity,
-        addr: SocketAddr,
+        transport: Transport,
         cert: Vec<u8>,
     ) -> Result<(u64, mpsc::Receiver<Packet>), String> {
         let mut st = self.lock();
@@ -168,13 +225,22 @@ impl App {
         let dev = st.devices.entry(peer.device_id.clone()).or_insert_with(|| {
             Device::new(peer.device_name.clone(), peer.device_type.clone(), None)
         });
-        if dev.link.is_some() {
+        if let Some(old) = &dev.link
+            && !replaces(transport, old.transport)
+        {
             return Err("already connected".into());
         }
         if let Some(pinned) = &dev.trusted_cert
             && *pinned != cert
         {
             return Err("certificate does not match the paired one; refusing (unpair and pair again if the phone was reset)".into());
+        }
+        if let Some(old) = &dev.link {
+            // Dropping the old handle closes its queue, which ends that link.
+            info!(
+                "{}: switching from {} to {transport}",
+                dev.name, old.transport
+            );
         }
         let renamed = dev.name != peer.device_name || dev.kind != peer.device_type;
         dev.name = peer.device_name.clone();
@@ -193,7 +259,7 @@ impl App {
         }
         dev.link = Some(LinkHandle {
             link_gen,
-            addr,
+            transport,
             cert,
             tx,
         });
@@ -210,6 +276,7 @@ impl App {
             dev.battery = None;
             dev.notifications.clear();
             info!("{} ({id}) disconnected", dev.name);
+            self.bt_kick.notify_one();
         }
         // Forget unpaired devices once they leave.
         if st
@@ -357,10 +424,14 @@ impl App {
                     if let (Some(name), Some(port), Some(size), Some(link)) =
                         (&s.filename, pkt.payload_port(), pkt.payload_size, &dev.link)
                     {
+                        let Some(ip) = link.transport.ip() else {
+                            warn!("{}: {name} not received: {FILES_NEED_WIFI}", dev.name);
+                            return effects;
+                        };
                         effects.push(Effect::Download {
                             device: id.to_owned(),
                             device_name: dev.name.clone(),
-                            ip: link.addr.ip(),
+                            ip,
                             port,
                             size: size.max(0) as u64,
                             name: name.clone(),
@@ -650,7 +721,11 @@ impl App {
                     "type": d.kind,
                     "paired": d.trusted_cert.is_some(),
                     "connected": d.link.is_some(),
-                    "address": d.link.as_ref().map(|l| l.addr.to_string()),
+                    "address": d.link.as_ref().map(|l| l.transport.to_string()),
+                    "transport": d.link.as_ref().map(|l| match l.transport {
+                        Transport::Lan(_) => "lan",
+                        Transport::Bluetooth => "bluetooth",
+                    }),
                     "pairing": pairing,
                     "code": pairing.and_then(|_| self.code(d)),
                     "battery": d.battery.as_ref().map(|b| json!({"charge": b.current_charge, "charging": b.is_charging})),
@@ -664,4 +739,9 @@ impl App {
         list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         json!({ "self": { "id": self.cfg.device_id, "name": self.cfg.device_name }, "devices": list })
     }
+}
+
+/// A LAN link replaces a Bluetooth one (faster, carries files); otherwise the first link stays.
+fn replaces(new: Transport, old: Transport) -> bool {
+    matches!((new, old), (Transport::Lan(_), Transport::Bluetooth))
 }

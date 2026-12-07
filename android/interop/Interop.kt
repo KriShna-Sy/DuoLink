@@ -1,6 +1,7 @@
 // Interop check between the Android app's protocol code and duolinkd, run on
 // a plain JVM (no device needed). It plays the phone using the app's own
 // Proto and KeyMaker code. See android/interop/README.md.
+import io.github.krishnasy.duolink.EngineTls
 import io.github.krishnasy.duolink.KeyMaker
 import io.github.krishnasy.duolink.Proto
 import org.json.JSONObject
@@ -15,6 +16,10 @@ import java.nio.ByteBuffer
 import java.nio.channels.Channels
 import java.nio.channels.SocketChannel
 import javax.net.ssl.SSLSocket
+import java.net.UnixDomainSocketAddress as UnixAddr
+import java.nio.channels.ServerSocketChannel
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
 import kotlin.system.exitProcess
 
 fun control(sock: String, req: JSONObject): JSONObject {
@@ -42,30 +47,44 @@ fun main(args: Array<String>) {
     val m = KeyMaker.generate()
     val cert = KeyMaker.certificate(m.cert)
     val ssl = KeyMaker.ssl(cert, m.key)
+    if (mode == "bluetooth") return bluetooth(ctl, daemonPort, m, cert, ssl)
     val myListen = ServerSocket(0)
     val identity = Proto.identity(m.id, "InteropPhone", myListen.localPort)
 
-    val tls: SSLSocket = if (mode == "phone-dials") {
-        // Like Core.connect: we open TCP, send identity, then we are the TLS server.
-        val s = Socket().apply { connect(InetSocketAddress("127.0.0.1", daemonPort), 5000) }
-        s.getOutputStream().write(Proto.bytes(identity))
-        (ssl.socketFactory.createSocket(s, "127.0.0.1", daemonPort, true) as SSLSocket).apply {
-            useClientMode = false; needClientAuth = true; startHandshake()
+    // (peer certificate, decrypted input, encrypted output)
+    val (pcCert, rawTlsIn, rawTlsOut) = when (mode) {
+        "phone-dials" -> {
+            // Like Core.connect: we open TCP, send identity, then we are the TLS server.
+            val s = Socket().apply { connect(InetSocketAddress("127.0.0.1", daemonPort), 5000) }
+            s.getOutputStream().write(Proto.bytes(identity))
+            val t = (ssl.socketFactory.createSocket(s, "127.0.0.1", daemonPort, true) as SSLSocket).apply {
+                useClientMode = false; needClientAuth = true; startHandshake()
+            }
+            Triple(t.session.peerCertificates.first().encoded, t.inputStream, t.outputStream)
         }
-    } else {
-        // Like Core.accept: the computer dials us, sends identity, we are the TLS client.
-        control(ctl, JSONObject().put("cmd", "connect").put("addr", "127.0.0.1:${myListen.localPort}"))
-        val s = myListen.accept()
-        s.soTimeout = 10_000
-        val pre = Proto.parseIdentity(JSONObject(Proto.readLine(s.getInputStream(), Proto.MAX_IDENTITY)!!))
-        check(pre != null && pre.version == 8, "computer sent a v8 identity before TLS")
-        (ssl.socketFactory.createSocket(s, "127.0.0.1", s.port, true) as SSLSocket).apply {
-            useClientMode = true; startHandshake()
+        "pc-dials", "pc-dials-stream" -> {
+            // Like Core.accept: the computer dials us, sends identity, we are the TLS client.
+            control(ctl, JSONObject().put("cmd", "connect").put("addr", "127.0.0.1:${myListen.localPort}"))
+            val s = myListen.accept()
+            s.soTimeout = 10_000
+            val pre = Proto.parseIdentity(JSONObject(Proto.readLine(s.getInputStream(), Proto.MAX_IDENTITY)!!))
+            check(pre != null && pre.version == 8, "computer sent a v8 identity before TLS")
+            if (mode == "pc-dials") {
+                val t = (ssl.socketFactory.createSocket(s, "127.0.0.1", s.port, true) as SSLSocket).apply {
+                    useClientMode = true; startHandshake()
+                }
+                Triple(t.session.peerCertificates.first().encoded, t.inputStream, t.outputStream)
+            } else {
+                // Like Core.acceptStream (Bluetooth): TLS over plain streams via SSLEngine.
+                val t = EngineTls(ssl.createSSLEngine().apply { useClientMode = true }, s.getInputStream(), s.getOutputStream())
+                t.handshake()
+                Triple(t.peerCertificate, t.input, t.output)
+            }
         }
+        else -> error("unknown mode $mode")
     }
-    val pcCert = tls.session.peerCertificates.first().encoded
-    val input = BufferedInputStream(tls.inputStream)
-    val out = BufferedOutputStream(tls.outputStream)
+    val input = BufferedInputStream(rawTlsIn)
+    val out = BufferedOutputStream(rawTlsOut)
     fun send(p: JSONObject) { out.write(Proto.bytes(p)); out.flush() }
     fun recv(type: String): JSONObject {
         while (true) {
@@ -131,6 +150,74 @@ fun main(args: Array<String>) {
     waitFor("phone to computer file recorded") {
         dev()?.optJSONArray("received")?.let { a -> (0 until a.length()).any { a.getString(it).endsWith("/from-phone.txt") } } == true
     }
+    println("ALL OK")
+    exitProcess(0)
+}
+
+/**
+ * Bluetooth path, with a Unix socket standing in for RFCOMM: the computer
+ * dials (as BlueZ would), the phone answers like Core.acceptStream. Messages
+ * work, files are refused, and a later Wi-Fi link takes over.
+ */
+fun bluetooth(ctl: String, daemonPort: Int, m: KeyMaker.Material, cert: X509Certificate, ssl: SSLContext) {
+    val path = java.nio.file.Files.createTempDirectory("duolink-bt").resolve("rfcomm")
+    val server = ServerSocketChannel.open(StandardProtocolFamily.UNIX).apply { bind(UnixAddr.of(path)) }
+    val r = control(ctl, JSONObject().put("cmd", "connect").put("addr", "unix:$path"))
+    check(r.optBoolean("ok"), "computer dials the stand-in Bluetooth socket: $r")
+    val ch = server.accept()
+    val rawIn = Channels.newInputStream(ch)
+    val rawOut = Channels.newOutputStream(ch)
+    val pre = Proto.parseIdentity(JSONObject(Proto.readLine(rawIn, Proto.MAX_IDENTITY)!!))
+    check(pre != null && pre.version == 8, "computer sent a v8 identity before TLS")
+    val t = EngineTls(ssl.createSSLEngine().apply { useClientMode = true }, rawIn, rawOut)
+    t.handshake()
+    val pcCert = t.peerCertificate
+    val input = BufferedInputStream(t.input)
+    val out = BufferedOutputStream(t.output)
+    fun send(p: JSONObject) { out.write(Proto.bytes(p)); out.flush() }
+    fun recv(type: String): JSONObject {
+        while (true) {
+            val p = JSONObject(Proto.readLine(input, Proto.MAX_PACKET) ?: error("closed"))
+            if (p.optString("type") == type) return p
+        }
+    }
+    val identity = Proto.identity(m.id, "InteropPhone", null)
+    send(identity)
+    recv(Proto.IDENTITY)
+    fun dev(): JSONObject? {
+        val d = control(ctl, JSONObject().put("cmd", "devices")).getJSONObject("result").getJSONArray("devices")
+        return (0 until d.length()).map { d.getJSONObject(it) }.firstOrNull { it.getString("id") == m.id }
+    }
+    waitFor("computer lists the phone as connected over Bluetooth") { dev()?.optString("transport") == "bluetooth" }
+
+    val pr = control(ctl, JSONObject().put("cmd", "pair").put("id", m.id))
+    val req = recv(Proto.PAIR).getJSONObject("body")
+    val myCode = Proto.verificationKey(cert.publicKey.encoded, KeyMaker.certificate(pcCert).publicKey.encoded, req.getLong("timestamp"))
+    check(myCode == pr.getJSONObject("result").getString("code"), "pairing code matches over Bluetooth ($myCode)")
+    send(Proto.packet(Proto.PAIR, JSONObject().put("pair", true)))
+    waitFor("paired over Bluetooth") { dev()?.optBoolean("paired") == true }
+    send(Proto.packet(Proto.NOTIFICATION, JSONObject().put("id", "k1").put("appName", "Chat").put("title", "Asha")
+        .put("text", "Lunch?").put("isClearable", true).put("requestReplyId", "r1")))
+    waitFor("notification arrives over Bluetooth") { dev()?.optInt("notifications") == 1 }
+    control(ctl, JSONObject().put("cmd", "reply").put("id", m.id).put("notification", "k1").put("message", "Yes"))
+    check(recv(Proto.NOTIFICATION_REPLY).getJSONObject("body").getString("message") == "Yes", "reply goes back over Bluetooth")
+
+    val tmp = java.io.File.createTempFile("duolink", ".bin").apply { writeText("x") }
+    val share = control(ctl, JSONObject().put("cmd", "share").put("id", m.id).put("path", tmp.absolutePath))
+    check(!share.optBoolean("ok") && share.optString("error").contains("Wi-Fi"), "files are refused over Bluetooth: $share")
+
+    // Wi-Fi shows up: the phone dials TCP (Core.connect); that link replaces Bluetooth.
+    val s = Socket().apply { connect(InetSocketAddress("127.0.0.1", daemonPort), 5000) }
+    s.getOutputStream().write(Proto.bytes(identity))
+    val lan = (ssl.socketFactory.createSocket(s, "127.0.0.1", daemonPort, true) as SSLSocket).apply {
+        useClientMode = false; needClientAuth = true; startHandshake()
+    }
+    lan.outputStream.apply { write(Proto.bytes(identity)); flush() }
+    waitFor("Wi-Fi link replaces Bluetooth") { dev()?.optString("transport") == "lan" }
+    // Returns (or throws) once the computer closes the old link; hangs otherwise.
+    runCatching { while (Proto.readLine(input, Proto.MAX_PACKET) != null) Unit }
+    check(true, "old Bluetooth link closed")
+    check(dev()?.optBoolean("paired") == true, "still paired after switching")
     println("ALL OK")
     exitProcess(0)
 }

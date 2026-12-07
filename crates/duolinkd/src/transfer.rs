@@ -140,6 +140,9 @@ pub async fn send_file(app: Shared, device: String, path: PathBuf) -> Result<(),
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or("path has no file name")?;
+    if app.transport(&device) == Some(crate::app::Transport::Bluetooth) {
+        return Err(crate::app::FILES_NEED_WIFI.into());
+    }
     let listener = bind_payload_port().await.map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let size = meta.len();

@@ -128,10 +128,28 @@ async fn handle(app: &Shared, req: Request) -> Result<Value, String> {
         "raw" => app.cmd_raw(id()?, req.packet.clone().ok_or("missing packet")?),
         "refresh" => {
             crate::discovery::announce(app).await;
+            app.bt_kick.notify_one();
             Ok(Value::Null)
         }
         "connect" => {
             let addr = req.addr.as_deref().ok_or("missing addr")?;
+            // Tests: a Unix socket stands in for a Bluetooth RFCOMM connection.
+            if let Some(path) = addr.strip_prefix("unix:") {
+                if !app.cfg.allow_raw {
+                    return Err("unix: addresses are for tests (--allow-raw)".into());
+                }
+                let stream = tokio::net::UnixStream::connect(path)
+                    .await
+                    .map_err(|e| format!("{path}: {e}"))?;
+                let app = app.clone();
+                tokio::spawn(async move {
+                    let t = crate::app::Transport::Bluetooth;
+                    if let Err(e) = crate::link::dialed(app, stream, None, t, None).await {
+                        warn!("stand-in Bluetooth link: {e}");
+                    }
+                });
+                return Ok(Value::Null);
+            }
             let addr: std::net::SocketAddr = match addr.parse() {
                 Ok(a) => a,
                 Err(_) => format!("{addr}:{}", duolink_proto::TCP_PORT_MIN)

@@ -60,6 +60,15 @@ For the clipboard, install `wl-clipboard` (Wayland, Ubuntu's default) or
 clipboard, so sending the desktop clipboard to the phone is a command (bind it
 to a keyboard shortcut) rather than automatic.
 
+**Bluetooth:** when the phone and computer share no network, Duolink falls
+back to Bluetooth for notifications, replies, clipboard, links and pairing.
+Pair the phone with the computer once in Bluetooth settings (and allow
+Bluetooth in the Duolink app on Android 12+); `duolinkd` then connects on
+its own whenever there is no Wi-Fi link, and switches back to Wi-Fi as soon
+as it can. Files need Wi-Fi. If the computer never finds Duolink on the
+phone, turn Bluetooth off and on again on the phone after installing the app
+so BlueZ sees the new service. `--no-bluetooth` turns this off.
+
 If your firewall is on, allow UDP 1716 and TCP 1716-1764 (`sudo ufw allow 1716:1764/tcp`
 and `sudo ufw allow 1716/udp`). If your network blocks broadcast, use
 `duolink connect <phone-ip>`.
@@ -90,14 +99,14 @@ systemctl --user enable --now duolinkd
 
 1. **The link:** discovery, pairing, encrypted connection, ping, battery (done)
 2. **Daily use:** notification mirroring and reply, shared clipboard, file and link sharing (done)
-
-Milestones 1 to 3 are tested between two Duolink instances and between the
-Android app's protocol code and `duolinkd` on a JVM; testing on real phones
-is still to do.
 3. **Android app:** Kotlin, no Google Play Services (done; F-Droid submission to come)
-4. **Bluetooth:** RFCOMM link when there is no shared Wi-Fi
+4. **Bluetooth:** RFCOMM link when there is no shared Wi-Fi (done; messages only, files need Wi-Fi)
 5. **Phone Link window:** GTK4 window (first version done); SMS conversations, call alerts and photos to come
 6. **Extras:** call audio through the PC, remote input, phone storage browsing
+
+So far everything is tested between two Duolink instances and between the
+Android app's protocol code and `duolinkd` on a JVM (Bluetooth with a Unix
+socket standing in for RFCOMM); testing on real phones is still to do.
 
 ## License
 

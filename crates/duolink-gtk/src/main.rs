@@ -255,6 +255,11 @@ impl Ui {
                 b.set_sensitive(connected);
                 actions.append(b);
             }
+            if d["transport"] == "bluetooth" {
+                send_file.set_sensitive(false);
+                send_file
+                    .set_tooltip_text(Some("Files need Wi-Fi; Bluetooth carries messages only"));
+            }
             let (ui, i) = (self.clone(), id.clone());
             send_file.connect_clicked(move |_| ui.pick_and_send(&i));
             let (ui, i) = (self.clone(), id.clone());
@@ -454,6 +459,7 @@ impl Ui {
 
 fn status_line(d: &Value) -> String {
     let mut parts = vec![match (d["paired"] == true, d["connected"] == true) {
+        (true, true) if d["transport"] == "bluetooth" => "Connected over Bluetooth".to_owned(),
         (true, true) => "Connected".to_owned(),
         (true, false) => "Offline".to_owned(),
         (false, _) => "Not paired".to_owned(),

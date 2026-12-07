@@ -50,6 +50,11 @@ class MainActivity : Activity() {
         setContentView(scroll)
     }
 
+    override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
+        if (code == 2) Core.instance?.bt?.listen()
+        render()
+    }
+
     override fun onResume() {
         super.onResume()
         render()
@@ -101,11 +106,19 @@ class MainActivity : Activity() {
             })
         }
 
+        if (!Bluetooth.permitted(this)) {
+            list.addView(text(getString(R.string.need_bluetooth)))
+            list.addView(button(getString(R.string.allow_bluetooth)) {
+                requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2)
+            })
+        }
+
         list.addView(text(getString(R.string.computers), 18f, bold = true))
         val devices = core.devices.values.sortedBy { it.name }
         if (devices.isEmpty()) list.addView(text(getString(R.string.none_found)))
         for (d in devices) {
             val state = when {
+                d.paired && d.link?.bluetooth == true -> getString(R.string.state_bluetooth)
                 d.paired && d.connected -> getString(R.string.state_connected)
                 d.paired -> getString(R.string.state_offline)
                 else -> getString(R.string.state_unpaired)

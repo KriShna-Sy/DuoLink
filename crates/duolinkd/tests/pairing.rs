@@ -49,7 +49,7 @@ fn start(name: &str, udp: u16, tcp: u16, announce_udp: u16) -> Daemon {
         .args(["--announce", &format!("127.0.0.1:{announce_udp}")])
         .args(["--control", sock.to_str().unwrap()])
         .args(["--download-dir", dir.join("downloads").to_str().unwrap()])
-        .args(["--no-desktop", "--allow-raw"])
+        .args(["--no-desktop", "--no-bluetooth", "--allow-raw"])
         .env("DUOLINK_LOG", "debug")
         .spawn()
         .unwrap();

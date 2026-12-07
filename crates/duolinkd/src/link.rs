@@ -1,11 +1,11 @@
-//! One TCP+TLS link to one device.
+//! One TLS link to one device, over TCP or Bluetooth RFCOMM.
 //!
 //! KDE Connect's handshake: the side that heard the other's UDP announcement
 //! opens the TCP connection and sends its identity in plaintext; then the
 //! side that *opened* the connection acts as the TLS server. With protocol
 //! version 8 both sides send their identity again once TLS is up.
 
-use crate::app::Shared;
+use crate::app::{Shared, Transport};
 use crate::{debug, info, warn};
 use duolink_proto::{Identity, MAX_IDENTITY_SIZE, MAX_PACKET_SIZE, PROTOCOL_VERSION, Packet};
 use std::io;
@@ -85,7 +85,9 @@ pub async fn accept(app: Shared, stream: TcpStream, addr: SocketAddr) {
         if !reader.buffer().is_empty() {
             return Err(bad("unexpected data after identity"));
         }
-        if pre.device_id == app.cfg.device_id || app.is_connected(&pre.device_id) {
+        if pre.device_id == app.cfg.device_id
+            || app.has_link_better_than(&pre.device_id, Transport::Lan(addr))
+        {
             return Ok(());
         }
         let name = rustls_pki_types::ServerName::try_from("duolink").expect("static name");
@@ -95,7 +97,14 @@ pub async fn accept(app: Shared, stream: TcpStream, addr: SocketAddr) {
         )
         .await
         .map_err(|_| bad("TLS timeout"))??;
-        run(app, TlsStream::Client(tls), Some(pre), addr).await
+        run(
+            app,
+            TlsStream::Client(tls),
+            Some(pre),
+            Transport::Lan(addr),
+            None,
+        )
+        .await
     }
     .await;
     if let Err(e) = res {
@@ -106,10 +115,22 @@ pub async fn accept(app: Shared, stream: TcpStream, addr: SocketAddr) {
 /// We connect to a peer (after hearing its announcement, or by address):
 /// we send our identity, then we are the TLS server.
 pub async fn connect(app: Shared, addr: SocketAddr, hint: Option<Identity>) -> io::Result<()> {
-    let mut stream = timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
+    let stream = timeout(HANDSHAKE_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| bad("connect timeout"))??;
     let _ = stream.set_nodelay(true);
+    dialed(app, stream, hint, Transport::Lan(addr), None).await
+}
+
+/// We opened `stream` (TCP, or a Bluetooth RFCOMM socket): same handshake as
+/// [`connect`], we send our identity, then we are the TLS server.
+pub async fn dialed<S: AsyncRead + AsyncWrite + Unpin>(
+    app: Shared,
+    mut stream: S,
+    hint: Option<Identity>,
+    transport: Transport,
+    on_attach: Option<OnAttach>,
+) -> io::Result<()> {
     stream.write_all(&app.identity_packet().to_line()).await?;
     let tls = timeout(
         HANDSHAKE_TIMEOUT,
@@ -117,14 +138,18 @@ pub async fn connect(app: Shared, addr: SocketAddr, hint: Option<Identity>) -> i
     )
     .await
     .map_err(|_| bad("TLS timeout"))??;
-    run(app, TlsStream::Server(tls), hint, addr).await
+    run(app, TlsStream::Server(tls), hint, transport, on_attach).await
 }
+
+/// Told the device id once the peer has identified itself over TLS.
+pub type OnAttach = Box<dyn FnOnce(&str) + Send>;
 
 async fn run<S: AsyncRead + AsyncWrite + Unpin>(
     app: Shared,
     tls: TlsStream<S>,
     hint: Option<Identity>,
-    addr: SocketAddr,
+    transport: Transport,
+    on_attach: Option<OnAttach>,
 ) -> io::Result<()> {
     let cert = tls
         .get_ref()
@@ -149,7 +174,10 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         return Ok(());
     }
     let id = peer.device_id.clone();
-    let (link_gen, mut rx) = match app.attach(&peer, addr, cert) {
+    if let Some(f) = on_attach {
+        f(&id);
+    }
+    let (link_gen, mut rx) = match app.attach(&peer, transport, cert) {
         Ok(v) => v,
         Err(e) => {
             if e != "already connected" {
@@ -158,7 +186,7 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
             return Ok(());
         }
     };
-    info!("{} ({id}) connected from {addr}", peer.device_name);
+    info!("{} ({id}) connected via {transport}", peer.device_name);
 
     let reader = async {
         loop {
