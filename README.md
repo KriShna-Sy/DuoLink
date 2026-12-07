@@ -35,6 +35,19 @@ so the desktop side also works today with the KDE Connect Android app.
 - **Distribution friendly.** GPL-3.0-or-later, only dependencies already
   packaged in Debian, aiming for inclusion in Debian and Ubuntu.
 
+## Quick install for testing (Ubuntu 24.04 or newer)
+
+Every CI run builds a `duolink-linux-x86_64` bundle. Download it from the
+latest run on the Actions tab, then:
+
+```sh
+unzip duolink-linux-x86_64.zip && tar xzf duolink-linux-x86_64.tar.gz
+sh duolink-linux-x86_64/install.sh
+```
+
+That installs into `~/.local/bin` (no sudo), starts the `duolinkd` user
+service, and adds Duolink to the app menu.
+
 ## Build and run
 
 Needs Rust 1.88 or newer, and for the window `libgtk-4-dev` and
