@@ -32,7 +32,16 @@ cd android
 ./gradlew assembleRelease
 ```
 
-CI builds the APK on every push; download it from the "duolink-android-apk"
-artifact of the latest CI run.
+CI builds two APKs on every push; download them from the artifacts of the
+latest CI run:
+
+- **duolink-android-apk** (full): everything, including notification
+  mirroring and text messages.
+- **duolink-android-lite-apk** (lite): leaves out notification access, SMS
+  and the call log. In some countries (India, Singapore and others) Google
+  Play Protect blocks installing an APK from a browser or file manager when
+  it asks for those, with "App blocked to protect your device". The lite
+  build installs there; calls still show on the computer, without the
+  number. Locally: `./gradlew assembleFullRelease` or `assembleLiteRelease`.
 
 Needs Android 8.0 (API 26) or newer.

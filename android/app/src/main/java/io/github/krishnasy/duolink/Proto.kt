@@ -43,7 +43,7 @@ object Proto {
     fun packet(type: String, body: JSONObject = JSONObject()): JSONObject =
         JSONObject().put("id", System.currentTimeMillis()).put("type", type).put("body", body)
 
-    fun identity(id: String, name: String, tcpPort: Int?): JSONObject {
+    fun identity(id: String, name: String, tcpPort: Int?, addresses: List<String> = emptyList()): JSONObject {
         val body = JSONObject()
             .put("deviceId", id)
             .put("deviceName", name)
@@ -52,13 +52,19 @@ object Proto {
             .put("incomingCapabilities", JSONArray(INCOMING))
             .put("outgoingCapabilities", JSONArray(OUTGOING))
         if (tcpPort != null) body.put("tcpPort", tcpPort)
+        // Duolink extension: our own IPs (Wi-Fi, Tailscale), so a paired computer can redial us from anywhere.
+        if (addresses.isNotEmpty()) body.put("duolinkAddresses", JSONArray(addresses))
         return packet(IDENTITY, body)
     }
 
     fun bytes(p: JSONObject): ByteArray = (p.toString() + "\n").toByteArray(Charsets.UTF_8)
 
     /** A validated peer identity. */
-    class Peer(val id: String, val name: String, val type: String, val version: Int, val tcpPort: Int?)
+    class Peer(
+        val id: String, val name: String, val type: String, val version: Int, val tcpPort: Int?,
+        /** IP literals the device says it has; see [identity]. */
+        val addresses: List<String> = emptyList(),
+    )
 
     fun parseIdentity(p: JSONObject): Peer? {
         if (p.optString("type") != IDENTITY) return null
@@ -69,10 +75,28 @@ object Proto {
         if (name.isEmpty()) return null
         val type = b.optString("deviceType").takeIf { it in setOf("desktop", "laptop", "phone", "tablet", "tv") } ?: "desktop"
         val port = b.optInt("tcpPort", 0).takeIf { it in 1..65535 }
-        return Peer(id, name, type, b.optInt("protocolVersion", 0), port)
+        val addrs = b.optJSONArray("duolinkAddresses")?.let { a ->
+            (0 until minOf(a.length(), 8)).map { a.optString(it) }.filter { IP_RE.matches(it) }
+        }.orEmpty()
+        return Peer(id, name, type, b.optInt("protocolVersion", 0), port, addrs)
     }
 
     private val ID_RE = Regex("^[A-Za-z0-9_-]{8,64}$")
+    /** An IPv4 or IPv6 literal (never a host name, so parsing it needs no DNS). */
+    private val IP_RE = Regex("^([0-9]{1,3}(\\.[0-9]{1,3}){3}|[0-9A-Fa-f:]{2,39})$")
+
+    /**
+     * Addresses worth redialing: private networks and Tailscale (100.64.0.0/10,
+     * fd7a:115c:a1e0::/48). Never public hosts, which a peer could otherwise point us at.
+     */
+    fun redialable(a: java.net.InetAddress): Boolean {
+        val b = a.address
+        return when (b.size) {
+            4 -> a.isSiteLocalAddress || (b[0].toInt() and 0xff == 100 && (b[1].toInt() and 0xc0) == 64)
+            16 -> (b[0].toInt() and 0xfe) == 0xfc
+            else -> false
+        }
+    }
     fun validId(id: String) = ID_RE.matches(id)
 
     fun cleanName(s: String): String =

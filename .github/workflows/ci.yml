@@ -27,6 +27,19 @@ jobs:
           size=$(stat -c %s target/release/duolinkd target/release/duolink | paste -sd+ | bc)
           echo "release binaries: $size bytes"
           test "$size" -lt 4194304
+      - name: Linux bundle for testers (Ubuntu 24.04+)
+        run: |
+          d=duolink-linux-x86_64
+          mkdir $d
+          cp target/release/duolinkd target/release/duolink target/release/duolink-gtk $d/
+          cp packaging/systemd/duolinkd.service packaging/desktop/io.github.krishnasy.Duolink.desktop $d/
+          cp scripts/install-user.sh $d/install.sh
+          tar czf $d.tar.gz $d
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duolink-linux-x86_64
+          path: duolink-linux-x86_64.tar.gz
+          retention-days: 30
 
   android:
     runs-on: ubuntu-24.04
@@ -40,15 +53,30 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: gradle/actions/setup-gradle@v4
-      - run: ./gradlew --no-daemon assembleRelease lintRelease
-      - name: Size budget (APK under 3 MB)
+      - run: ./gradlew --no-daemon assembleRelease lintFullRelease lintLiteRelease
+      - name: Size budget (APKs under 3 MB)
         run: |
-          apk=app/build/outputs/apk/release/app-release.apk
-          size=$(stat -c %s "$apk")
-          echo "APK: $size bytes"
-          test "$size" -lt 3145728
+          for apk in app/build/outputs/apk/*/release/*.apk; do
+            size=$(stat -c %s "$apk")
+            echo "$apk: $size bytes"
+            test "$size" -lt 3145728
+          done
+      - name: Lite build asks for no blocked permissions
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          perms=$("$tools/aapt2" dump permissions app/build/outputs/apk/lite/release/app-lite-release.apk)
+          echo "$perms"
+          manifest=$("$tools/aapt2" dump xmltree --file AndroidManifest.xml app/build/outputs/apk/lite/release/app-lite-release.apk)
+          if echo "$perms$manifest" | grep -E "READ_SMS|SEND_SMS|RECEIVE_SMS|READ_CALL_LOG|BIND_NOTIFICATION_LISTENER"; then
+            echo "lite APK still declares a blocked permission"; exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: duolink-android-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: android/app/build/outputs/apk/full/release/app-full-release.apk
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duolink-android-lite-apk
+          path: android/app/build/outputs/apk/lite/release/app-lite-release.apk
           retention-days: 30

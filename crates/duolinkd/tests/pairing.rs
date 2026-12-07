@@ -37,6 +37,11 @@ fn start(name: &str, udp: u16, tcp: u16, announce_udp: u16) -> Daemon {
     let dir = std::env::temp_dir().join(format!("duolink-test-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    start_in(dir, name, udp, tcp, announce_udp)
+}
+
+/// Starts a daemon on an existing config directory (keeps identity and pairings).
+fn start_in(dir: PathBuf, name: &str, udp: u16, tcp: u16, announce_udp: u16) -> Daemon {
     let sock = dir.join("ctl.sock");
     let child = Command::new(env!("CARGO_BIN_EXE_duolinkd"))
         .args(["--config-dir", dir.to_str().unwrap(), "--name", name])
@@ -507,4 +512,46 @@ fn qr_code_pairs_without_a_code_check() {
 
 fn s(v: &Value) -> String {
     v.as_str().unwrap_or_default().to_owned()
+}
+
+/// Away from the local network (e.g. both on Tailscale) there is no UDP
+/// discovery; a paired device is reached again at its remembered address.
+#[test]
+fn paired_devices_reconnect_without_discovery() {
+    let (a, b, a_id, b_id) = paired();
+    let remembered = field(&a.sock, &b_id, "addresses");
+    assert!(
+        remembered.as_array().is_some_and(|v| !v.is_empty()),
+        "Alpha remembers where Beta was: {remembered}"
+    );
+    let saved =
+        std::fs::read_to_string(a.dir.join("trusted").join(format!("{b_id}.json"))).unwrap();
+    assert!(saved.contains("addresses"), "{saved}");
+
+    // Restart Beta on the same TCP port, but announcing into the void and
+    // listening on a UDP port nobody announces to.
+    let tcp: u16 = remembered[0]
+        .as_str()
+        .unwrap()
+        .rsplit(':')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    let name = field(&a.sock, &b_id, "name").as_str().unwrap().to_owned();
+    let (mut b, dir) = (b, PathBuf::new());
+    let dir = std::mem::replace(&mut b.dir, dir);
+    drop(b);
+    // Drop removed nothing (dir was swapped out); Alpha notices the link went away.
+    wait_for(|| field(&a.sock, &b_id, "connected") == false, "Beta gone");
+    let b = start_in(dir, &name, free_port(), tcp, free_port());
+    let _ = call(&a.sock, json!({"cmd": "refresh"}));
+    wait_for(
+        || field(&a.sock, &b_id, "connected") == true,
+        "redial to Beta",
+    );
+    wait_for(
+        || field(&b.sock, &a_id, "paired") == true,
+        "Beta still trusts Alpha",
+    );
 }

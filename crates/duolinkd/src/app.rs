@@ -86,6 +86,8 @@ pub struct Device {
     pub received: Vec<String>,
     /// The call ringing or in progress on the phone.
     pub call: Option<Telephony>,
+    /// Where the device's TCP listener was last reached, newest first.
+    pub addrs: Vec<SocketAddr>,
     /// SMS threads as far as the phone has sent them: thread id -> messages, oldest first.
     /// Kept in memory only; the phone is the source of truth.
     pub sms: HashMap<i64, Vec<SmsMessage>>,
@@ -114,6 +116,7 @@ impl Device {
             clipboard: None,
             received: Vec::new(),
             call: None,
+            addrs: Vec::new(),
             sms: HashMap::new(),
         }
     }
@@ -143,6 +146,8 @@ pub struct App {
     pub bt_kick: tokio::sync::Notify,
     /// One-time tokens from pairing QR codes shown in the window, with when they were made.
     qr_tokens: Mutex<Vec<(String, Instant)>>,
+    /// Wakes the redialer for remembered addresses (same triggers).
+    pub redial_kick: tokio::sync::Notify,
     state: Mutex<State>,
 }
 
@@ -157,9 +162,14 @@ impl App {
             let Some(cert) = unhex(&dev.cert) else {
                 continue;
             };
-            state
-                .devices
-                .insert(id, Device::new(dev.name, dev.kind, Some(cert)));
+            let mut d = Device::new(dev.name, dev.kind, Some(cert));
+            d.addrs = dev
+                .addresses
+                .iter()
+                .filter_map(|a| a.parse().ok())
+                .take(MAX_ADDRS)
+                .collect();
+            state.devices.insert(id, d);
         }
         Ok(Arc::new(App {
             server_tls,
@@ -168,6 +178,7 @@ impl App {
             desktop: Desktop::new(cfg.desktop),
             bt_kick: tokio::sync::Notify::new(),
             qr_tokens: Mutex::new(Vec::new()),
+            redial_kick: tokio::sync::Notify::new(),
             state: Mutex::new(state),
             cfg,
         }))
@@ -179,7 +190,12 @@ impl App {
 
     pub fn identity_packet(&self) -> Packet {
         let port = self.tcp_port.load(Ordering::Relaxed);
-        self.cfg.identity((port != 0).then_some(port)).to_packet()
+        let mut id = self.cfg.identity((port != 0).then_some(port));
+        id.addresses = crate::discovery::local_ips()
+            .iter()
+            .map(|ip| ip.to_string())
+            .collect();
+        id.to_packet()
     }
 
     /// True when the device has a link that a new link over `t` would not replace.
@@ -261,13 +277,34 @@ impl App {
         let renamed = dev.name != peer.device_name || dev.kind != peer.device_type;
         dev.name = peer.device_name.clone();
         dev.kind = peer.device_type.clone();
-        if renamed && let Some(c) = &dev.trusted_cert {
-            let td = TrustedDevice {
-                name: dev.name.clone(),
-                kind: dev.kind.clone(),
-                cert: hex(c),
+        let learned = peer.tcp_port.is_some_and(|port| {
+            // Where we reached it now first, then the addresses it says it has
+            // (such as its Tailscale one), for when it is away from this network.
+            let seen = match transport {
+                Transport::Lan(a) => Some(a.ip()),
+                Transport::Bluetooth => None,
             };
-            let _ = config::save_trusted(&self.cfg.dir, &peer.device_id, &td);
+            let told = peer.addresses.iter().filter_map(|a| a.parse().ok());
+            let mut fresh: Vec<SocketAddr> = Vec::new();
+            for ip in seen.into_iter().chain(told.filter(|ip| redialable(*ip))) {
+                let addr = SocketAddr::new(ip, port);
+                if !fresh.contains(&addr) {
+                    fresh.push(addr);
+                }
+            }
+            // Keep older addresses too (a home and a work network), newest first.
+            for a in &dev.addrs {
+                if !fresh.contains(a) {
+                    fresh.push(*a);
+                }
+            }
+            fresh.truncate(MAX_ADDRS);
+            let changed = fresh != dev.addrs;
+            dev.addrs = fresh;
+            changed
+        });
+        if renamed || learned {
+            self.save(&peer.device_id, dev);
         }
         let (tx, rx) = mpsc::channel(LINK_QUEUE);
         if dev.trusted_cert.is_some() {
@@ -295,6 +332,7 @@ impl App {
             dev.call = None;
             info!("{} ({id}) disconnected", dev.name);
             self.bt_kick.notify_one();
+            self.redial_kick.notify_one();
         }
         // Forget unpaired devices once they leave.
         if st
@@ -347,16 +385,35 @@ impl App {
         let Some(link) = &dev.link else { return };
         dev.trusted_cert = Some(link.cert.clone());
         dev.pair = PairState::Idle;
+        self.save(id, dev);
+        info!("paired with {} ({id})", dev.name);
+        let _ = Self::send_locked(dev, Self::notification_request());
+    }
+
+    /// Writes a paired device's record (name, certificate, addresses).
+    fn save(&self, id: &str, dev: &Device) {
+        let Some(cert) = &dev.trusted_cert else {
+            return;
+        };
         let td = TrustedDevice {
             name: dev.name.clone(),
             kind: dev.kind.clone(),
-            cert: hex(&link.cert),
+            cert: hex(cert),
+            addresses: dev.addrs.iter().map(|a| a.to_string()).collect(),
         };
         if let Err(e) = config::save_trusted(&self.cfg.dir, id, &td) {
             warn!("could not save pairing for {id}: {e}");
         }
-        info!("paired with {} ({id})", dev.name);
-        let _ = Self::send_locked(dev, Self::notification_request());
+    }
+
+    /// Paired devices with no link, and the addresses they were last reached at.
+    pub fn offline_with_addresses(&self) -> Vec<(String, Vec<SocketAddr>)> {
+        self.lock()
+            .devices
+            .iter()
+            .filter(|(_, d)| d.trusted_cert.is_some() && d.link.is_none() && !d.addrs.is_empty())
+            .map(|(id, d)| (id.clone(), d.addrs.clone()))
+            .collect()
     }
 
     fn untrust(&self, id: &str, dev: &mut Device) {
@@ -966,6 +1023,7 @@ impl App {
                     "paired": d.trusted_cert.is_some(),
                     "connected": d.link.is_some(),
                     "address": d.link.as_ref().map(|l| l.transport.to_string()),
+                    "addresses": d.addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
                     "transport": d.link.as_ref().map(|l| match l.transport {
                         Transport::Lan(_) => "lan",
                         Transport::Bluetooth => "bluetooth",
@@ -990,6 +1048,23 @@ impl App {
 /// A LAN link replaces a Bluetooth one (faster, carries files); otherwise the first link stays.
 fn replaces(new: Transport, old: Transport) -> bool {
     matches!((new, old), (Transport::Lan(_), Transport::Bluetooth))
+}
+
+/// How many addresses to remember per device.
+const MAX_ADDRS: usize = 6;
+
+/// Addresses a device may ask us to redial: private networks and Tailscale's
+/// range only, so a paired device cannot point the daemon at public hosts.
+fn redialable(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_private() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        }
+        // Unique local addresses, which is where Tailscale's IPv6 lives (fd7a:115c:a1e0::/48).
+        IpAddr::V6(v) => (v.segments()[0] & 0xfe00) == 0xfc00,
+    }
 }
 
 /// The desktop notification that stands for the phone's ringing call.
@@ -1037,4 +1112,25 @@ fn percent(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod redial_tests {
+    use super::redialable;
+
+    #[test]
+    fn only_private_and_tailscale_addresses_are_redialed() {
+        for ok in [
+            "192.168.1.5",
+            "10.0.0.2",
+            "172.20.1.1",
+            "100.101.102.103",
+            "fd7a:115c:a1e0::1",
+        ] {
+            assert!(redialable(ok.parse().unwrap()), "{ok}");
+        }
+        for no in ["8.8.8.8", "100.128.0.1", "127.0.0.1", "2001:db8::1", "::1"] {
+            assert!(!redialable(no.parse().unwrap()), "{no}");
+        }
+    }
 }

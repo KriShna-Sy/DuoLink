@@ -88,6 +88,10 @@ fn print_devices(v: &Value) {
         if let Some(a) = d["address"].as_str() {
             println!("  address: {a}");
         }
+        if let Some(list) = d["addresses"].as_array().filter(|l| !l.is_empty()) {
+            let list: Vec<&str> = list.iter().filter_map(|v| v.as_str()).collect();
+            println!("  redials: {}", list.join(", "));
+        }
         if let Some(b) = d["battery"].as_object() {
             let charging = if b["charging"].as_bool() == Some(true) {
                 ", charging"

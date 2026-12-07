@@ -18,6 +18,7 @@ import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Base64
 import android.util.Log
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -29,6 +30,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.ConcurrentHashMap
@@ -37,6 +39,8 @@ import javax.net.ssl.SSLSocket
 
 private const val TAG = "Duolink"
 private const val PAIR_TIMEOUT_MS = 30_000L
+private const val REDIAL_MS = 60_000L
+private const val MAX_ADDRS = 6
 private const val HANDSHAKE_TIMEOUT_MS = 10_000
 
 enum class PairState { IDLE, REQUESTED, INCOMING }
@@ -47,6 +51,8 @@ class Device(val id: String, @Volatile var name: String, @Volatile var type: Str
     @Volatile var pair = PairState.IDLE
     @Volatile var pairTs = 0L
     @Volatile var pairAt = 0L
+    /** Where the computer's listener was last reached, newest first (for redialing from anywhere). */
+    @Volatile var addrs: List<InetSocketAddress> = emptyList()
     val paired get() = trustedCert != null
     val connected get() = link != null
     /** Linked over Wi-Fi; a Bluetooth link still lets a Wi-Fi one replace it. */
@@ -141,6 +147,7 @@ class Core(private val ctx: Context) {
             if (!Proto.validId(id)) continue
             devices[id] = Device(id, j.optString("name"), j.optString("type")).apply {
                 trustedCert = Base64.decode(j.optString("cert"), Base64.NO_WRAP)
+                addrs = parseAddrs(j.optJSONArray("addresses"))
             }
         }
         nm.createNotificationChannel(NotificationChannel(CH_LINK, ctx.getString(R.string.channel_link), NotificationManager.IMPORTANCE_MIN))
@@ -156,9 +163,82 @@ class Core(private val ctx: Context) {
         pool.execute(::listenUdp)
         bt.start()
         phone.start()
+        main.postDelayed(redialTick, REDIAL_MS)
+    }
+
+    private val redialTick = object : Runnable {
+        override fun run() {
+            redialNow()
+            main.postDelayed(this, REDIAL_MS)
+        }
+    }
+
+    /**
+     * Dials paired computers that have no link at the addresses they were last
+     * reached at. Broadcast only finds computers on this Wi-Fi; this is what
+     * reconnects over Tailscale (or any routed network) from anywhere.
+     */
+    fun redialNow() {
+        for (dev in devices.values) {
+            if (!dev.paired || dev.connected || dev.addrs.isEmpty() || !connecting.add(dev.id)) continue
+            val hint = Proto.Peer(dev.id, dev.name, dev.type, Proto.VERSION, null)
+            pool.execute {
+                try {
+                    for (a in dev.addrs) {
+                        if (dev.connected) break
+                        try { connect(a.address, a.port, hint); break }
+                        catch (e: Exception) { Log.d(TAG, "redial ${dev.name} at $a: $e") }
+                    }
+                } finally { connecting.remove(dev.id) }
+            }
+        }
+    }
+
+    /** This phone's addresses that a computer could dial back: Wi-Fi and Tailscale ones. */
+    private fun myAddresses(): List<String> = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback }
+            .flatMap { it.inetAddresses.toList() }
+            .filter { Proto.redialable(it) }
+            .mapNotNull { it.hostAddress?.substringBefore('%') }
+            .distinct().take(8)
+    }.getOrDefault(emptyList())
+
+    private fun parseAddrs(a: JSONArray?): List<InetSocketAddress> = a?.let {
+        (0 until it.length()).mapNotNull { i ->
+            val s = it.optString(i)
+            val host = s.substringBeforeLast(':').removePrefix("[").removeSuffix("]")
+            val port = s.substringAfterLast(':').toIntOrNull()?.takeIf { p -> p in 1..65535 } ?: return@mapNotNull null
+            // Literals only (stored by us), so this never does a DNS lookup.
+            runCatching { InetSocketAddress(InetAddress.getByName(host), port) }.getOrNull()
+        }
+    }.orEmpty().take(MAX_ADDRS)
+
+    /** Remembers where a computer can be reached: where we see it now, then what it says it has. */
+    private fun learnAddrs(dev: Device, seen: InetAddress?, peer: Proto.Peer) {
+        val port = peer.tcpPort ?: return
+        val told = peer.addresses.mapNotNull { runCatching { InetAddress.getByName(it) }.getOrNull() }.filter { Proto.redialable(it) }
+        val fresh = (listOfNotNull(seen) + told).map { InetSocketAddress(it, port) }
+        val all = (fresh + dev.addrs).distinct().take(MAX_ADDRS)
+        if (all == dev.addrs) return
+        dev.addrs = all
+        if (dev.paired) save(dev)
+    }
+
+    private fun save(dev: Device) {
+        val cert = dev.trustedCert ?: return
+        val addrs = JSONArray(dev.addrs.map { a ->
+            val h = a.address.hostAddress.orEmpty().substringBefore('%')
+            if (':' in h) "[$h]:${a.port}" else "$h:${a.port}"
+        })
+        trusted.edit().putString(dev.id, JSONObject()
+            .put("name", dev.name).put("type", dev.type)
+            .put("cert", Base64.encodeToString(cert, Base64.NO_WRAP))
+            .put("addresses", addrs).toString()).apply()
     }
 
     fun stop() {
+        main.removeCallbacks(redialTick)
         bt.stop()
         phone.stop()
         runCatching { server?.close() }
@@ -268,7 +348,7 @@ class Core(private val ctx: Context) {
         val sock = Socket()
         sock.connect(InetSocketAddress(addr, port), 5000)
         sock.soTimeout = HANDSHAKE_TIMEOUT_MS
-        sock.getOutputStream().write(Proto.bytes(Proto.identity(keys.deviceId, myName, server?.localPort)))
+        sock.getOutputStream().write(Proto.bytes(Proto.identity(keys.deviceId, myName, server?.localPort, myAddresses())))
         val ssl = keys.ssl.socketFactory.createSocket(sock, addr.hostAddress, port, true) as SSLSocket
         ssl.useClientMode = false
         ssl.needClientAuth = true
@@ -279,7 +359,7 @@ class Core(private val ctx: Context) {
     private fun run(conn: Conn, hint: Proto.Peer?) {
         val cert = conn.peerCert
         val input = conn.input
-        conn.output.apply { write(Proto.bytes(Proto.identity(keys.deviceId, myName, server?.localPort))); flush() }
+        conn.output.apply { write(Proto.bytes(Proto.identity(keys.deviceId, myName, server?.localPort, myAddresses()))); flush() }
         val peer = readIdentity(input)
         if (hint != null && hint.id != peer.id) throw IOException("device id changed")
         if (peer.id == keys.deviceId) return conn.close()
@@ -302,6 +382,7 @@ class Core(private val ctx: Context) {
             dev.link = link
         }
         conn.ready()
+        learnAddrs(dev, conn.addr, peer)
         Log.i(TAG, "${peer.name} connected")
         changed()
         if (dev.paired) onPairedLink(dev)
@@ -398,9 +479,7 @@ class Core(private val ctx: Context) {
         val link = dev.link ?: return
         dev.trustedCert = link.cert
         dev.pair = PairState.IDLE
-        trusted.edit().putString(dev.id, JSONObject()
-            .put("name", dev.name).put("type", dev.type)
-            .put("cert", Base64.encodeToString(link.cert, Base64.NO_WRAP)).toString()).apply()
+        save(dev)
         nm.cancel(dev.id.hashCode())
         changed()
         onPairedLink(dev)

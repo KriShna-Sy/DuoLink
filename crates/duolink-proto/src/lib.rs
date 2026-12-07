@@ -169,6 +169,15 @@ pub struct Identity {
     pub outgoing_capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tcp_port: Option<u16>,
+    /// Duolink extension: the sender's own IP addresses (Wi-Fi, Tailscale),
+    /// so a paired device can redial it when it is not on the same network.
+    /// Other KDE Connect clients ignore it.
+    #[serde(
+        rename = "duolinkAddresses",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub addresses: Vec<String>,
 }
 
 impl Identity {
@@ -188,6 +197,7 @@ impl Identity {
         ) {
             id.device_type = "desktop".into();
         }
+        id.addresses.truncate(8);
         Ok(id)
     }
 

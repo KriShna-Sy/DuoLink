@@ -15,6 +15,26 @@ android {
         versionName = "0.1.0"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
+    // "full" has everything. "lite" leaves out notification mirroring and
+    // SMS/call-log access: Google Play Protect blocks sideloaded apps that
+    // ask for those in some countries (India, Singapore and others).
+    flavorDimensions += "features"
+    productFlavors {
+        create("full") {
+            dimension = "features"
+            buildConfigField("boolean", "LITE", "false")
+        }
+        create("lite") {
+            dimension = "features"
+            versionNameSuffix = "-lite"
+            buildConfigField("boolean", "LITE", "true")
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

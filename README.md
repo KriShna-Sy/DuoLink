@@ -2,8 +2,9 @@
 
 Duolink links your Android phone with your Linux desktop, in the spirit of
 Windows Phone Link: notifications, messages, files and clipboard shared
-across both, over your local Wi-Fi or Bluetooth. Nothing goes through a
-cloud service.
+across both, over your local Wi-Fi, Bluetooth, or from anywhere through a
+private network such as Tailscale. Nothing goes through a Duolink cloud
+service.
 
 It speaks the [KDE Connect](https://kdeconnect.kde.org/) protocol (version 8),
 so the desktop side also works today with the KDE Connect Android app.
@@ -25,6 +26,9 @@ so the desktop side also works today with the KDE Connect Android app.
 - Text messages: read your SMS conversations and reply or start new ones
   from the computer (the phone sends them; MMS and group texts not yet)
 - Bluetooth fallback when there is no shared Wi-Fi (everything but files)
+- Connected from anywhere: paired devices remember each other's addresses
+  and redial them, so with [Tailscale](docs/anywhere.md) (free) the link
+  works at any distance
 
 ## Design goals
 
@@ -35,6 +39,19 @@ so the desktop side also works today with the KDE Connect Android app.
   config and keys readable only by you.
 - **Distribution friendly.** GPL-3.0-or-later, only dependencies already
   packaged in Debian, aiming for inclusion in Debian and Ubuntu.
+
+## Quick install for testing (Ubuntu 24.04 or newer)
+
+Every CI run builds a `duolink-linux-x86_64` bundle. Download it from the
+latest run on the Actions tab, then:
+
+```sh
+unzip duolink-linux-x86_64.zip && tar xzf duolink-linux-x86_64.tar.gz
+sh duolink-linux-x86_64/install.sh
+```
+
+That installs into `~/.local/bin` (no sudo), starts the `duolinkd` user
+service, and adds Duolink to the app menu.
 
 ## Build and run
 

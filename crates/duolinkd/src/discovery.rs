@@ -131,3 +131,32 @@ pub fn local_ips() -> Vec<std::net::IpAddr> {
     }
     out
 }
+
+/// How often to redial paired devices that are away from the local network.
+const REDIAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Keeps trying the last known addresses of paired devices that have no
+/// link. Broadcast discovery only reaches the local network; this is what
+/// reconnects over Tailscale (or any routed network) from anywhere.
+pub async fn redial(app: Shared) {
+    loop {
+        for (id, addrs) in app.offline_with_addresses() {
+            if !app.begin_connect(&id) {
+                continue;
+            }
+            let app = app.clone();
+            tokio::spawn(async move {
+                for addr in addrs {
+                    match crate::link::connect(app.clone(), addr, None).await {
+                        // The link ran and has now ended; redial on the next round.
+                        Ok(()) => break,
+                        Err(e) => debug!("redial {addr}: {e}"),
+                    }
+                }
+                app.end_connect(&id);
+            });
+        }
+        let _ = tokio::time::timeout(REDIAL, app.redial_kick.notified()).await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
