@@ -27,6 +27,19 @@ jobs:
           size=$(stat -c %s target/release/duolinkd target/release/duolink | paste -sd+ | bc)
           echo "release binaries: $size bytes"
           test "$size" -lt 4194304
+      - name: Linux bundle for testers (Ubuntu 24.04+)
+        run: |
+          d=duolink-linux-x86_64
+          mkdir $d
+          cp target/release/duolinkd target/release/duolink target/release/duolink-gtk $d/
+          cp packaging/systemd/duolinkd.service packaging/desktop/io.github.krishnasy.Duolink.desktop $d/
+          cp scripts/install-user.sh $d/install.sh
+          tar czf $d.tar.gz $d
+      - uses: actions/upload-artifact@v4
+        with:
+          name: duolink-linux-x86_64
+          path: duolink-linux-x86_64.tar.gz
+          retention-days: 30
 
   android:
     runs-on: ubuntu-24.04
