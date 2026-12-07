@@ -16,6 +16,7 @@ src="$root/android/app/src/main/java/io/github/krishnasy/duolink"
   echo "object R { object string {"
   sed -n 's/.*name="\([^"]*\)".*/const val \1 = 1/p' "$root/android/app/src/main/res/values/strings.xml"
   echo "}; object drawable { const val ic_link = 1 } }"
+  echo "object BuildConfig { const val LITE = false }"
 } > "$work/R.kt"
 kotlinc -cp "$ANDROID_ALL_JAR:$ZXING_JAR" -jvm-target 17 -nowarn "$work/R.kt" "$src"/*.kt "$root/android/interop/Interop.kt" -d "$work/out"
 stdlib=$(dirname "$(command -v kotlinc)")/../lib/kotlin-stdlib.jar
