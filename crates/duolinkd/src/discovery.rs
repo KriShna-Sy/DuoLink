@@ -104,3 +104,30 @@ pub async fn announce(app: &Shared) {
         warn!("announce failed: {e}");
     }
 }
+
+/// This computer's addresses that a phone could dial: the one on the
+/// default route, and a Tailscale (100.64.0.0/10) address if there is one.
+pub fn local_ips() -> Vec<std::net::IpAddr> {
+    use std::net::{IpAddr, UdpSocket};
+    let mut out = Vec::new();
+    // "Connecting" a UDP socket sends nothing; it only picks the route.
+    for probe in ["192.0.2.1:9", "100.100.100.100:9"] {
+        if let Ok(s) = UdpSocket::bind("0.0.0.0:0")
+            && s.connect(probe).is_ok()
+            && let Ok(a) = s.local_addr()
+        {
+            let ip = a.ip();
+            let tailscale =
+                matches!(ip, IpAddr::V4(v) if v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64);
+            let wanted = if probe.starts_with("100.") {
+                tailscale
+            } else {
+                !ip.is_loopback()
+            };
+            if wanted && !ip.is_unspecified() && !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    out
+}

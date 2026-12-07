@@ -2,7 +2,8 @@
 # Runs the Android app's protocol code (on a plain JVM) against duolinkd in
 # both connection directions. Needs: java 17+, kotlinc on PATH, and
 # ANDROID_ALL_JAR pointing at a Robolectric android-all jar (it provides
-# org.json), e.g. from Maven Central: org.robolectric:android-all.
+# org.json), e.g. from Maven Central: org.robolectric:android-all, and
+# ZXING_JAR pointing at com.google.zxing:core:3.5.3.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
@@ -16,14 +17,14 @@ src="$root/android/app/src/main/java/io/github/krishnasy/duolink"
   sed -n 's/.*name="\([^"]*\)".*/const val \1 = 1/p' "$root/android/app/src/main/res/values/strings.xml"
   echo "}; object drawable { const val ic_link = 1 } }"
 } > "$work/R.kt"
-kotlinc -cp "$ANDROID_ALL_JAR" -jvm-target 17 -nowarn "$work/R.kt" "$src"/*.kt "$root/android/interop/Interop.kt" -d "$work/out"
+kotlinc -cp "$ANDROID_ALL_JAR:$ZXING_JAR" -jvm-target 17 -nowarn "$work/R.kt" "$src"/*.kt "$root/android/interop/Interop.kt" -d "$work/out"
 stdlib=$(dirname "$(command -v kotlinc)")/../lib/kotlin-stdlib.jar
-for mode in phone-dials pc-dials pc-dials-stream bluetooth; do
+for mode in phone-dials pc-dials pc-dials-stream bluetooth qr; do
   d="$work/$mode"; mkdir -p "$d"
   "$root/target/release/duolinkd" --config-dir "$d" --control "$d/s" --udp-port 0 --tcp-port 31790 \
     --announce 127.0.0.1:9 --no-desktop --no-bluetooth --allow-raw --download-dir "$d/dl" 2>"$d/log" &
   pid=$!
   sleep 1
-  java -cp "$work/out:$ANDROID_ALL_JAR:$stdlib" InteropKt "$d/s" 31790 "$mode" || { kill $pid; cat "$d/log"; exit 1; }
+  java -cp "$work/out:$ANDROID_ALL_JAR:$ZXING_JAR:$stdlib" InteropKt "$d/s" 31790 "$mode" || { kill $pid; cat "$d/log"; exit 1; }
   kill $pid; wait $pid 2>/dev/null || true
 done

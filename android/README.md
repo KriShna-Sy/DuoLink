@@ -7,7 +7,8 @@ What it does:
 
 - Finds computers running Duolink or KDE Connect on the same Wi-Fi, or
   connects by IP address
-- Pairs after you compare an 8-character code on both screens
+- Pairs by scanning the QR code the computer shows (built-in scanner, or
+  your camera app), or after you compare an 8-character code on both screens
 - Mirrors your notifications to the computer (after you allow notification
   access), with quick reply and dismiss from the computer
 - Sends battery level

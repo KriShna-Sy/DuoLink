@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 duolink-proto = { version = "0.1.0", path = "../duolink-proto" }
 futures-util = { version = "0.3.34", default-features = false }
+ring = "0.17.14"
 rcgen = { version = "0.14.10", default-features = false, features = ["ring", "pem", "crypto"] }
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1.16.0", features = ["std"] }

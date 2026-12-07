@@ -40,6 +40,14 @@
     <string name="need_bluetooth">Allow Bluetooth so computers can reach this phone when there is no shared Wi-Fi.</string>
     <string name="allow_bluetooth">Allow Bluetooth</string>
     <string name="state_bluetooth">paired, connected over Bluetooth</string>
+    <string name="scan_qr">Scan QR code to pair</string>
+    <string name="scan_hint">Point the camera at the QR code in Duolink on your computer (the + button).</string>
+    <string name="scan_need_camera">Duolink needs the camera to scan the pairing code.</string>
+    <string name="scan_no_camera">This phone has no camera Duolink can use.</string>
+    <string name="scan_not_duolink">That is not a Duolink pairing code.</string>
+    <string name="scan_pairing">Pairing with %1$s…</string>
+    <string name="qr_mismatch">The computer that answered is not the one in the QR code, so Duolink did not pair. Scan again.</string>
+    <string name="qr_already">Already paired with %1$s.</string>
     <string name="need_phone">Allow calls, contacts and SMS so the computer can show who is calling and your text messages.</string>
     <string name="allow_phone">Allow calls and messages</string>
     <string name="sms_not_allowed">A computer tried to send a text, but Duolink is not allowed to send SMS.</string>

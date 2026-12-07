@@ -48,6 +48,26 @@ class MainActivity : Activity() {
             insets
         }
         setContentView(scroll)
+        handleLink(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        handleLink(intent)
+    }
+
+    /** A duolink://pair link, opened from the phone's own camera app or a browser. */
+    private fun handleLink(i: Intent?) {
+        val data = i?.data?.toString() ?: return
+        val q = QrLink.parse(data) ?: return Toast.makeText(this, R.string.scan_not_duolink, Toast.LENGTH_SHORT).show()
+        main.post(object : Runnable {
+            override fun run() {
+                // The service may still be starting.
+                val core = Core.instance ?: return run { main.postDelayed(this, 300) }
+                core.pairByQr(q)
+                Toast.makeText(this@MainActivity, getString(R.string.scan_pairing, q.name), Toast.LENGTH_LONG).show()
+            }
+        })
     }
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
@@ -148,6 +168,8 @@ class MainActivity : Activity() {
             }
             if (d.paired) list.addView(button(getString(R.string.unpair)) { core.unpair(d) })
         }
+
+        list.addView(button(getString(R.string.scan_qr)) { startActivity(Intent(this, ScanActivity::class.java)) })
 
         list.addView(text(getString(R.string.add_by_ip), 18f, bold = true))
         val ip = EditText(this).apply {

@@ -190,6 +190,12 @@ impl Ui {
                 ))
                 .vexpand(true)
                 .build();
+            let qr = button("Pair with QR code", Some("suggested-action"));
+            qr.add_css_class("pill");
+            qr.set_halign(gtk::Align::Center);
+            let ui = self.clone();
+            qr.connect_clicked(move |_| ui.qr_dialog());
+            page.set_child(Some(&qr));
             self.content.append(&page);
             self.content_page.set_title("Duolink");
             return;
@@ -634,6 +640,54 @@ impl Ui {
         dialog.present();
     }
 
+    /// Shows a QR code that the Duolink phone app scans to pair at once.
+    fn qr_dialog(self: &Rc<Self>) {
+        let uri = match call(json!({"cmd": "qr"})) {
+            Ok(v) => s(&v["uri"]),
+            Err(e) => return self.toast(&e),
+        };
+        let Some(texture) = qr_texture(&uri) else {
+            return self.toast("Could not make a QR code");
+        };
+        let paired_before = paired_ids();
+        let picture = gtk::Picture::for_paintable(&texture);
+        picture.set_can_shrink(false);
+        picture.set_halign(gtk::Align::Center);
+        let page = adw::StatusPage::builder()
+            .title("Scan with your phone")
+            .description("In the Duolink app on your phone, tap “Scan QR code” and point it here. The code works once, for 5 minutes.")
+            .child(&picture)
+            .build();
+        let view = adw::ToolbarView::new();
+        view.add_top_bar(&adw::HeaderBar::new());
+        view.set_content(Some(&page));
+        let win = adw::Window::builder()
+            .title("Pair a phone")
+            .modal(true)
+            .transient_for(&self.window)
+            .default_width(420)
+            .default_height(620)
+            .content(&view)
+            .build();
+        win.present();
+        // Close by itself once a new phone has paired.
+        let (ui, w) = (self.clone(), win.downgrade());
+        glib::timeout_add_seconds_local(1, move || {
+            let Some(win) = w.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let now = paired_ids();
+            if let Some(new) = now.iter().find(|id| !paired_before.contains(id)) {
+                *ui.selected.borrow_mut() = Some(new.clone());
+                win.close();
+                ui.toast("Paired");
+                ui.refresh(true);
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
     fn notification_row(self: &Rc<Self>, id: &str, n: &Value) -> adw::ActionRow {
         let title = if s(&n["title"]).is_empty() {
             s(&n["appName"])
@@ -790,6 +844,47 @@ fn status_line(d: &Value) -> String {
     parts.join(" · ")
 }
 
+fn paired_ids() -> Vec<String> {
+    call(json!({"cmd": "devices"}))
+        .ok()
+        .and_then(|v| v["devices"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter(|d| d["paired"] == true)
+        .map(|d| s(&d["id"]))
+        .collect()
+}
+
+/// Renders `text` as a black-on-white QR code texture with a quiet zone.
+fn qr_texture(text: &str) -> Option<gtk::gdk::MemoryTexture> {
+    let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
+    let n = code.width();
+    let colors = code.to_colors();
+    let (scale, quiet) = (4usize, 4usize);
+    let size = (n + 2 * quiet) * scale;
+    let mut px = vec![255u8; size * size * 3];
+    for y in 0..n {
+        for x in 0..n {
+            if colors[y * n + x] == qrcode::Color::Dark {
+                for dy in 0..scale {
+                    let row = ((y + quiet) * scale + dy) * size;
+                    for dx in 0..scale {
+                        let i = (row + (x + quiet) * scale + dx) * 3;
+                        px[i..i + 3].fill(0);
+                    }
+                }
+            }
+        }
+    }
+    Some(gtk::gdk::MemoryTexture::new(
+        size as i32,
+        size as i32,
+        gtk::gdk::MemoryFormat::R8g8b8,
+        &glib::Bytes::from_owned(px),
+        size * 3,
+    ))
+}
+
 /// Names (or numbers) of the people in a conversation.
 fn people(addresses: &Value) -> String {
     let names: Vec<String> = addresses
@@ -853,6 +948,9 @@ fn build(app: &adw::Application) {
     let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
     refresh.set_tooltip_text(Some("Search the network again"));
     sidebar_header.pack_start(&refresh);
+    let qr = gtk::Button::from_icon_name("list-add-symbolic");
+    qr.set_tooltip_text(Some("Pair a phone with a QR code"));
+    sidebar_header.pack_end(&qr);
     sidebar_view.add_top_bar(&sidebar_header);
     sidebar_view.set_content(Some(
         &gtk::ScrolledWindow::builder()
@@ -916,6 +1014,8 @@ fn build(app: &adw::Application) {
     });
     let u = ui.clone();
     refresh.connect_clicked(move |_| u.act(json!({"cmd": "refresh"}), Some("Searching…")));
+    let u = ui.clone();
+    qr.connect_clicked(move |_| u.qr_dialog());
 
     ui.refresh(true);
     // Cheap local poll while the window is open; the service itself never polls.

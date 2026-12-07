@@ -85,6 +85,19 @@ comes up, it replaces the Bluetooth link on both sides; a LAN link is never
 replaced by Bluetooth. The computer retries every 60 seconds, and right away
 when a link drops or `duolink refresh` runs, while a paired device has no link.
 
+## QR pairing (Duolink only)
+
+The window's "Pair a phone" shows a QR code for
+`duolink://pair?v=1&id=<deviceId>&name=<name>&fp=<sha256 of the certificate, hex>&token=<one-time token>&addr=<ip:port,…>`.
+The phone dials an address from it (or uses an existing link), checks that the
+computer's TLS certificate hashes to `fp` (refusing otherwise), and sends a
+normal `kdeconnect.pair` request with an extra `duolinkToken`. The computer
+accepts at once if the token is one it issued in the last 5 minutes, and
+forgets it after one use. Each side has thus authenticated the other: the
+phone by the fingerprint it read off the screen, the computer by the token
+that only the phone that saw the screen can know. Other apps ignore the
+extra field and fall back to the code check.
+
 ## Pairing code
 
 SHA-256 over both certificates' SubjectPublicKeyInfo (the byte-wise larger
