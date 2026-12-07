@@ -98,6 +98,17 @@ phone by the fingerprint it read off the screen, the computer by the token
 that only the phone that saw the screen can know. Other apps ignore the
 extra field and fall back to the code check.
 
+## Remembered addresses (Duolink only)
+
+Identity packets may carry `duolinkAddresses`: the sender's own IP literals
+(the default-route one and any Tailscale or other private-network one). Each
+side stores, per paired device, where it reached it and those addresses
+combined with the device's `tcpPort`, newest first, at most 6. While a paired
+device has no link, both sides dial these every 60 seconds (and on a network
+change or `duolink refresh`). Only private ranges are taken from the packet
+(10/8, 172.16/12, 192.168/16, 100.64/10, fc00::/7), so a peer cannot point us
+at public hosts. Other apps ignore the field. See [anywhere.md](anywhere.md).
+
 ## Pairing code
 
 SHA-256 over both certificates' SubjectPublicKeyInfo (the byte-wise larger

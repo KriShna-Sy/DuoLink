@@ -63,6 +63,7 @@ async fn run(cfg: config::Config) -> Result<(), String> {
         }
     });
     tokio::spawn(desktop::Desktop::listen_actions(app.clone()));
+    tokio::spawn(discovery::redial(app.clone()));
     if app.cfg.bluetooth {
         tokio::spawn(bluetooth::run(app.clone()));
     }

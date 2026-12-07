@@ -147,6 +147,7 @@ async fn handle(app: &Shared, req: Request) -> Result<Value, String> {
         "refresh" => {
             crate::discovery::announce(app).await;
             app.bt_kick.notify_one();
+            app.redial_kick.notify_one();
             Ok(Value::Null)
         }
         "connect" => {

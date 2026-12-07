@@ -265,6 +265,7 @@ impl Config {
                 kind::SMS_REQUEST_CONVERSATION,
             ]),
             tcp_port,
+            addresses: Vec::new(),
         }
     }
 }
@@ -277,6 +278,10 @@ pub struct TrustedDevice {
     pub kind: String,
     /// Peer certificate in DER, hex encoded.
     pub cert: String,
+    /// Where the device was last reached (ip:port of its TCP listener), newest
+    /// first. Redialed when it is not on the local network, e.g. over Tailscale.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub addresses: Vec<String>,
 }
 
 pub fn hex(data: &[u8]) -> String {

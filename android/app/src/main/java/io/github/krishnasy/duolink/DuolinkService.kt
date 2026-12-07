@@ -40,6 +40,11 @@ class DuolinkService : Service() {
         override fun onAvailable(n: Network) = core.announce()
     }
 
+    /** Any network change (mobile data, a VPN such as Tailscale coming up): try paired computers again. */
+    private val anyNetwork = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(n: Network) = core.redialNow()
+    }
+
     companion object {
         fun start(ctx: Context) {
             ctx.startForegroundService(Intent(ctx, DuolinkService::class.java))
@@ -68,7 +73,10 @@ class DuolinkService : Service() {
         core.start()
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val req = NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).build()
-        getSystemService(ConnectivityManager::class.java)?.registerNetworkCallback(req, network)
+        getSystemService(ConnectivityManager::class.java)?.apply {
+            registerNetworkCallback(req, network)
+            registerDefaultNetworkCallback(anyNetwork)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -85,6 +93,7 @@ class DuolinkService : Service() {
     override fun onDestroy() {
         runCatching { unregisterReceiver(battery) }
         runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(network) }
+        runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(anyNetwork) }
         multicast?.release()
         core.stop()
         Core.instance = null
