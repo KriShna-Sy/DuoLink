@@ -250,6 +250,8 @@ impl Config {
                 kind::CLIPBOARD,
                 kind::CLIPBOARD_CONNECT,
                 kind::SHARE_REQUEST,
+                kind::TELEPHONY,
+                kind::SMS_MESSAGES,
             ]),
             outgoing_capabilities: caps(&[
                 kind::PING,
@@ -257,6 +259,10 @@ impl Config {
                 kind::NOTIFICATION_REPLY,
                 kind::CLIPBOARD,
                 kind::SHARE_REQUEST,
+                kind::TELEPHONY_MUTE,
+                kind::SMS_REQUEST,
+                kind::SMS_REQUEST_CONVERSATIONS,
+                kind::SMS_REQUEST_CONVERSATION,
             ]),
             tcp_port,
         }

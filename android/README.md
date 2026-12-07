@@ -16,6 +16,13 @@ What it does:
   text and clipboard from the computer onto the phone's clipboard
 - "Send clipboard" button (Android only lets apps read the clipboard while
   they are on screen)
+- Calls and texts, after you tap "Allow calls and messages": tells the
+  computer who is calling (and mutes the ringer when asked), shares your SMS
+  conversations, and sends texts you write on the computer. It needs phone,
+  call log, contacts and SMS permissions; nothing is read before you allow
+  them. Because of the SMS permissions this app is meant for F-Droid or
+  direct install, not Google Play.
+- Bluetooth link when there is no shared Wi-Fi (messages only)
 
 ## Build
 

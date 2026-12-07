@@ -24,7 +24,11 @@ commands:
                                  answer a message notification
   clipboard <id> [text...]       send text, or this computer's clipboard, to the phone
   share <id> <file|url>          send a file or a link to the phone
-  share-text <id> <text...>      send a piece of text to the phone";
+  share-text <id> <text...>      send a piece of text to the phone
+
+  messages <id> [thread]         list text conversations, or one conversation
+  sms <id> <number> <text...>    send a text from the phone
+  mute <id>                      silence the phone's ringing call";
 
 fn control_path() -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
@@ -121,6 +125,57 @@ fn rest(args: &[String], from: usize) -> Option<String> {
     (args.len() > from).then(|| args[from..].join(" "))
 }
 
+fn who(addresses: &Value) -> String {
+    addresses
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            a["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .or(a["address"].as_str())
+                .unwrap_or("?")
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn print_messages(v: &Value) {
+    if let Some(msgs) = v["messages"].as_array() {
+        println!("{}", who(&v["addresses"]));
+        if msgs.is_empty() {
+            println!("  (asked the phone; run again in a moment)");
+        }
+        for m in msgs {
+            let from = if m["type"] == 1 { "them" } else { "you" };
+            println!("  {from}: {}", m["body"].as_str().unwrap_or(""));
+        }
+        return;
+    }
+    let list = v.as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        println!("No conversations yet (asked the phone; run again in a moment).");
+    }
+    for c in list {
+        let unread = c["unread"].as_u64().unwrap_or(0);
+        let unread = if unread > 0 {
+            format!("  ({unread} unread)")
+        } else {
+            String::new()
+        };
+        println!("{}  [thread {}]{unread}", who(&c["addresses"]), c["thread"]);
+        let body: String = c["last"]["body"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(100)
+            .collect();
+        println!("  {body}");
+    }
+}
+
 fn print_notifications(v: &Value) {
     let list = v.as_array().cloned().unwrap_or_default();
     if list.is_empty() {
@@ -194,6 +249,20 @@ fn main() {
             json!({"cmd": "share", "id": arg(1), "text": rest(&args, 2).unwrap_or_else(|| arg(2))})
         }
         "refresh" => json!({"cmd": "refresh"}),
+        "messages" => match args.get(2) {
+            Some(t) => {
+                let t: i64 = t.parse().unwrap_or_else(|_| {
+                    eprintln!("duolink: thread must be a number");
+                    exit(2)
+                });
+                json!({"cmd": "conversation", "id": arg(1), "thread": t, "refresh": true})
+            }
+            None => json!({"cmd": "conversations", "id": arg(1), "refresh": true}),
+        },
+        "sms" => {
+            json!({"cmd": "sms", "id": arg(1), "to": [arg(2)], "message": rest(&args, 3).unwrap_or_else(|| arg(3))})
+        }
+        "mute" => json!({"cmd": "mute", "id": arg(1)}),
         "-h" | "--help" | "help" => {
             println!("{USAGE}");
             return;
@@ -217,6 +286,8 @@ fn main() {
             "accept" => println!("Paired."),
             "connect" => println!("Connecting; run `duolink devices` in a moment."),
             "notifications" => print_notifications(&v),
+            "messages" => print_messages(&v),
+            "sms" => println!("Sending from the phone."),
             "share" => println!("Sent. Files start once the phone accepts them."),
             _ => println!("Done."),
         },

@@ -59,6 +59,10 @@ struct Ui {
     ids: RefCell<Vec<String>>,
     /// Last state drawn, so the periodic refresh only redraws on change.
     last: RefCell<String>,
+    /// The SMS thread open in the Messages view, if any.
+    thread: RefCell<Option<i64>>,
+    /// Text typed in the message box, kept across redraws.
+    draft: RefCell<String>,
 }
 
 impl Ui {
@@ -81,7 +85,7 @@ impl Ui {
 
     fn refresh(self: &Rc<Self>, force: bool) {
         let state = call(json!({"cmd": "devices"}));
-        let mut notes = Value::Null;
+        let mut data = json!({});
         if let (Ok(st), Some(id)) = (&state, self.selected.borrow().clone()) {
             let paired = st["devices"]
                 .as_array()
@@ -89,16 +93,27 @@ impl Ui {
                 .flatten()
                 .any(|d| d["id"] == id.as_str() && d["paired"] == true);
             if paired {
-                notes = call(json!({"cmd": "notifications", "id": id})).unwrap_or(Value::Null);
+                data["notes"] =
+                    call(json!({"cmd": "notifications", "id": id})).unwrap_or(Value::Null);
+                data["convs"] =
+                    call(json!({"cmd": "conversations", "id": id})).unwrap_or(Value::Null);
+                if let Some(t) = *self.thread.borrow() {
+                    data["thread"] = call(json!({"cmd": "conversation", "id": id, "thread": t}))
+                        .unwrap_or(Value::Null);
+                }
             }
         }
-        let key = format!("{state:?}{notes}{:?}", self.selected.borrow());
+        let key = format!(
+            "{state:?}{data}{:?}{:?}",
+            self.selected.borrow(),
+            self.thread.borrow()
+        );
         if !force && *self.last.borrow() == key {
             return;
         }
         *self.last.borrow_mut() = key;
         match state {
-            Ok(st) => self.draw(&st, &notes),
+            Ok(st) => self.draw(&st, &data),
             Err(e) => self.draw_offline(&e),
         }
     }
@@ -126,7 +141,7 @@ impl Ui {
         self.content_page.set_title("Duolink");
     }
 
-    fn draw(self: &Rc<Self>, st: &Value, notes: &Value) {
+    fn draw(self: &Rc<Self>, st: &Value, data: &Value) {
         let devices: Vec<Value> = st["devices"].as_array().cloned().unwrap_or_default();
         // Keep the selection valid; pick the first device by default.
         {
@@ -180,13 +195,17 @@ impl Ui {
             return;
         };
         self.content_page.set_title(&s(&d["name"]));
-        self.draw_device(d, notes);
+        self.draw_device(d, data);
     }
 
-    fn draw_device(self: &Rc<Self>, d: &Value, notes: &Value) {
+    fn draw_device(self: &Rc<Self>, d: &Value, data: &Value) {
         let id = s(&d["id"]);
         let paired = d["paired"] == true;
         let connected = d["connected"] == true;
+        let notes = &data["notes"];
+        if paired && self.thread.borrow().is_some() {
+            return self.draw_thread(&id, connected, &data["thread"]);
+        }
         let body = gtk::Box::new(gtk::Orientation::Vertical, 18);
         body.set_margin_top(18);
         body.set_margin_bottom(18);
@@ -270,6 +289,11 @@ impl Ui {
             });
             body.append(&actions);
 
+            if let Some(c) = d["call"].as_object() {
+                body.append(&self.call_group(&id, c));
+            }
+            body.append(&self.messages_group(&id, connected, &data["convs"]));
+
             let g = adw::PreferencesGroup::builder()
                 .title("Notifications")
                 .build();
@@ -320,6 +344,294 @@ impl Ui {
             .vexpand(true)
             .build();
         self.content.append(&scroll);
+    }
+
+    fn call_group(
+        self: &Rc<Self>,
+        id: &str,
+        c: &serde_json::Map<String, Value>,
+    ) -> adw::PreferencesGroup {
+        let who = [s(&c["name"]), s(&c["number"])]
+            .into_iter()
+            .find(|w| !w.is_empty())
+            .unwrap_or_else(|| "Unknown number".into());
+        let g = adw::PreferencesGroup::new();
+        let ringing = c["event"] == "ringing";
+        let row = adw::ActionRow::builder()
+            .title(if ringing {
+                format!("Incoming call from {who}")
+            } else {
+                format!("On a call with {who}")
+            })
+            .use_markup(false)
+            .build();
+        row.add_prefix(&gtk::Image::from_icon_name("call-start-symbolic"));
+        if ringing {
+            let mute = button("Mute ringer", None);
+            mute.set_valign(gtk::Align::Center);
+            let (ui, i) = (self.clone(), id.to_owned());
+            mute.connect_clicked(move |_| {
+                ui.act(json!({"cmd": "mute", "id": i}), Some("Ringer muted"))
+            });
+            row.add_suffix(&mute);
+        }
+        g.add(&row);
+        g
+    }
+
+    fn messages_group(
+        self: &Rc<Self>,
+        id: &str,
+        connected: bool,
+        convs: &Value,
+    ) -> adw::PreferencesGroup {
+        let g = adw::PreferencesGroup::builder().title("Messages").build();
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let new = icon_button("document-edit-symbolic", "New message");
+        let reload = icon_button("view-refresh-symbolic", "Load messages from the phone");
+        for b in [&new, &reload] {
+            b.set_sensitive(connected);
+            header.append(b);
+        }
+        let (ui, i) = (self.clone(), id.to_owned());
+        new.connect_clicked(move |_| ui.new_message_dialog(&i));
+        let (ui, i) = (self.clone(), id.to_owned());
+        reload.connect_clicked(move |_| {
+            ui.act(
+                json!({"cmd": "conversations", "id": i, "refresh": true}),
+                None,
+            )
+        });
+        g.set_header_suffix(Some(&header));
+        let list = convs.as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            let row = adw::ActionRow::builder()
+                .title(if connected {
+                    "No messages yet"
+                } else {
+                    "Phone is offline"
+                })
+                .subtitle(if connected {
+                    "Allow calls and messages in the Duolink app on the phone"
+                } else {
+                    ""
+                })
+                .build();
+            row.add_css_class("dim-label");
+            g.add(&row);
+        }
+        for c in list.iter().take(30) {
+            let last = &c["last"];
+            let mut preview: String = s(&last["body"]).chars().take(120).collect();
+            if last["type"] == 2 {
+                preview = format!("You: {preview}");
+            }
+            let row = adw::ActionRow::builder()
+                .title(people(&c["addresses"]))
+                .subtitle(format!("{} · {preview}", when(&last["date"])))
+                .subtitle_lines(2)
+                .use_markup(false)
+                .activatable(true)
+                .build();
+            let unread = c["unread"].as_u64().unwrap_or(0);
+            if unread > 0 {
+                let badge = gtk::Label::new(Some(&unread.to_string()));
+                badge.add_css_class("accent");
+                badge.add_css_class("heading");
+                row.add_suffix(&badge);
+            }
+            row.add_suffix(&gtk::Image::from_icon_name("go-next-symbolic"));
+            let thread = c["thread"].as_i64();
+            let (ui, i) = (self.clone(), id.to_owned());
+            row.connect_activated(move |_| {
+                if let Some(t) = thread {
+                    ui.open_thread(&i, t);
+                }
+            });
+            g.add(&row);
+        }
+        g
+    }
+
+    fn open_thread(self: &Rc<Self>, id: &str, thread: i64) {
+        *self.thread.borrow_mut() = Some(thread);
+        self.draft.borrow_mut().clear();
+        // Ask the phone for the thread's latest messages; they arrive within a poll or two.
+        if let Err(e) =
+            call(json!({"cmd": "conversation", "id": id, "thread": thread, "refresh": true}))
+        {
+            self.toast(&e);
+        }
+        self.refresh(true);
+    }
+
+    fn draw_thread(self: &Rc<Self>, id: &str, connected: bool, conv: &Value) {
+        let title = people(&conv["addresses"]);
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        bar.set_margin_start(12);
+        bar.set_margin_end(12);
+        bar.set_margin_top(6);
+        let back = icon_button("go-previous-symbolic", "All messages");
+        let ui = self.clone();
+        back.connect_clicked(move |_| {
+            *ui.thread.borrow_mut() = None;
+            ui.refresh(true);
+        });
+        let label = gtk::Label::builder()
+            .label(&title)
+            .use_markup(false)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .hexpand(true)
+            .xalign(0.0)
+            .build();
+        label.add_css_class("heading");
+        bar.append(&back);
+        bar.append(&label);
+        self.content.append(&bar);
+
+        let msgs = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        msgs.set_margin_top(12);
+        msgs.set_margin_bottom(12);
+        msgs.set_margin_start(12);
+        msgs.set_margin_end(12);
+        let list = conv["messages"].as_array().cloned().unwrap_or_default();
+        if list.is_empty() {
+            let st = adw::StatusPage::builder()
+                .icon_name("mail-unread-symbolic")
+                .title("Loading messages…")
+                .build();
+            msgs.append(&st);
+        }
+        for m in &list {
+            let mine = m["type"] != 1;
+            let bubble = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            bubble.add_css_class("card");
+            bubble.set_halign(if mine {
+                gtk::Align::End
+            } else {
+                gtk::Align::Start
+            });
+            let text = gtk::Label::builder()
+                .label(s(&m["body"]))
+                .use_markup(false)
+                .wrap(true)
+                .wrap_mode(gtk::pango::WrapMode::WordChar)
+                .selectable(true)
+                .max_width_chars(48)
+                .xalign(0.0)
+                .margin_top(8)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            let mut meta = when(&m["date"]);
+            match m["type"].as_i64() {
+                Some(4) | Some(6) => meta.push_str(" · sending"),
+                Some(5) => meta.push_str(" · failed"),
+                _ => {}
+            }
+            let time = gtk::Label::builder()
+                .label(meta)
+                .xalign(if mine { 1.0 } else { 0.0 })
+                .margin_bottom(6)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            time.add_css_class("caption");
+            time.add_css_class("dim-label");
+            bubble.append(&text);
+            bubble.append(&time);
+            msgs.append(&bubble);
+        }
+        let clamp = adw::Clamp::builder().maximum_size(720).child(&msgs).build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&clamp)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        self.content.append(&scroll);
+        // Show the newest message once the list has its size.
+        let adj = scroll.vadjustment();
+        adj.connect_changed(|a| a.set_value(a.upper()));
+
+        let composer = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        composer.set_margin_start(12);
+        composer.set_margin_end(12);
+        composer.set_margin_bottom(12);
+        let entry = gtk::Entry::builder()
+            .placeholder_text(if connected {
+                "Text message"
+            } else {
+                "Phone is offline"
+            })
+            .text(self.draft.borrow().as_str())
+            .hexpand(true)
+            .sensitive(connected)
+            .build();
+        let send = icon_button("mail-send-symbolic", "Send");
+        send.remove_css_class("flat");
+        send.add_css_class("suggested-action");
+        send.set_sensitive(connected);
+        composer.append(&entry);
+        composer.append(&send);
+        self.content.append(&composer);
+        let ui = self.clone();
+        entry.connect_changed(move |e| *ui.draft.borrow_mut() = e.text().to_string());
+        let thread = conv["thread"].as_i64();
+        let go = {
+            let (ui, i, entry) = (self.clone(), id.to_owned(), entry.clone());
+            move || {
+                let text = entry.text().to_string();
+                if text.trim().is_empty() {
+                    return;
+                }
+                match call(json!({"cmd": "sms", "id": i, "thread": thread, "message": text})) {
+                    Ok(_) => {
+                        ui.draft.borrow_mut().clear();
+                        entry.set_text("");
+                        ui.toast("Sending from the phone");
+                    }
+                    Err(e) => ui.toast(&e),
+                }
+            }
+        };
+        let go2 = go.clone();
+        entry.connect_activate(move |_| go2());
+        send.connect_clicked(move |_| go());
+        if connected {
+            entry.grab_focus();
+            entry.set_position(-1);
+        }
+    }
+
+    fn new_message_dialog(self: &Rc<Self>, id: &str) {
+        let dialog = adw::MessageDialog::new(Some(&self.window), Some("New message"), None);
+        let fields = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let to = gtk::Entry::builder()
+            .placeholder_text("Phone number")
+            .input_purpose(gtk::InputPurpose::Phone)
+            .build();
+        let text = gtk::Entry::builder()
+            .placeholder_text("Message")
+            .activates_default(true)
+            .build();
+        fields.append(&to);
+        fields.append(&text);
+        dialog.set_extra_child(Some(&fields));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("send", "Send");
+        dialog.set_response_appearance("send", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("send"));
+        let (ui, i) = (self.clone(), id.to_owned());
+        dialog.connect_response(None, move |_, resp| {
+            let (number, message) = (to.text().to_string(), text.text().to_string());
+            if resp == "send" && !message.trim().is_empty() {
+                ui.act(
+                    json!({"cmd": "sms", "id": i, "to": [number], "message": message}),
+                    Some("Sending from the phone"),
+                );
+            }
+        });
+        dialog.present();
     }
 
     fn notification_row(self: &Rc<Self>, id: &str, n: &Value) -> adw::ActionRow {
@@ -478,6 +790,45 @@ fn status_line(d: &Value) -> String {
     parts.join(" · ")
 }
 
+/// Names (or numbers) of the people in a conversation.
+fn people(addresses: &Value) -> String {
+    let names: Vec<String> = addresses
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| {
+            let name = s(&a["name"]);
+            if name.is_empty() {
+                s(&a["address"])
+            } else {
+                name
+            }
+        })
+        .collect();
+    if names.is_empty() {
+        "Unknown".into()
+    } else {
+        names.join(", ")
+    }
+}
+
+/// A message time: the clock time today, otherwise the date.
+fn when(ms: &Value) -> String {
+    let Some(ms) = ms.as_i64() else {
+        return String::new();
+    };
+    let Ok(t) = glib::DateTime::from_unix_local(ms / 1000) else {
+        return String::new();
+    };
+    let today = glib::DateTime::now_local()
+        .map(|n| n.ymd() == t.ymd())
+        .unwrap_or(false);
+    let fmt = if today { "%H:%M" } else { "%e %b, %H:%M" };
+    t.format(fmt)
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
 fn button(label: &str, class: Option<&str>) -> gtk::Button {
     let b = gtk::Button::with_label(label);
     if let Some(c) = class {
@@ -550,12 +901,15 @@ fn build(app: &adw::Application) {
         selected: RefCell::new(None),
         ids: RefCell::new(Vec::new()),
         last: RefCell::new(String::new()),
+        thread: RefCell::new(None),
+        draft: RefCell::new(String::new()),
     });
     let u = ui.clone();
     devices.connect_row_activated(move |_, row| {
         let id = u.ids.borrow().get(row.index() as usize).cloned();
         if id.is_some() && *u.selected.borrow() != id {
             *u.selected.borrow_mut() = id;
+            *u.thread.borrow_mut() = None;
             u.refresh(true);
         }
         u.split.set_show_content(true);

@@ -52,6 +52,7 @@ class MainActivity : Activity() {
 
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         if (code == 2) Core.instance?.bt?.listen()
+        if (code == 3) Core.instance?.phone?.permissionsChanged()
         render()
     }
 
@@ -111,6 +112,12 @@ class MainActivity : Activity() {
             list.addView(button(getString(R.string.allow_bluetooth)) {
                 requestPermissions(arrayOf(Manifest.permission.BLUETOOTH_CONNECT), 2)
             })
+        }
+
+        val missing = Phone.missing(this)
+        if (missing.isNotEmpty()) {
+            list.addView(text(getString(R.string.need_phone)))
+            list.addView(button(getString(R.string.allow_phone)) { requestPermissions(missing.toTypedArray(), 3) })
         }
 
         list.addView(text(getString(R.string.computers), 18f, bold = true))

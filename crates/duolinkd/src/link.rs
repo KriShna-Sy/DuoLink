@@ -215,6 +215,14 @@ async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         r = writer => r,
     };
     app.detach(&id, link_gen);
+    // A call that was ringing when the link dropped should not stay on screen.
+    crate::desktop::apply(
+        &app,
+        vec![crate::desktop::Effect::Withdraw {
+            device: id.clone(),
+            notif: crate::app::CALL_NOTIFICATION.into(),
+        }],
+    );
     let _ = w.shutdown().await;
     res
 }

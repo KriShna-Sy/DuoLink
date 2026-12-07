@@ -31,6 +31,12 @@ struct Request {
     text: Option<String>,
     #[serde(default)]
     packet: Option<Value>,
+    #[serde(default)]
+    thread: Option<i64>,
+    #[serde(default)]
+    to: Vec<String>,
+    #[serde(default)]
+    refresh: bool,
 }
 
 pub fn bind(app: &Shared) -> std::io::Result<UnixListener> {
@@ -95,6 +101,17 @@ async fn handle(app: &Shared, req: Request) -> Result<Value, String> {
         "unpair" => app.cmd_unpair(id()?),
         "ping" => app.cmd_ping(id()?, req.message.clone()),
         "notifications" => app.cmd_notifications(id()?),
+        "mute" => app.cmd_mute(id()?),
+        "conversations" => app.cmd_conversations(id()?, req.refresh),
+        "conversation" => {
+            app.cmd_conversation(id()?, req.thread.ok_or("missing thread")?, req.refresh)
+        }
+        "sms" => app.cmd_sms(
+            id()?,
+            req.to.clone(),
+            req.thread,
+            req.message.clone().ok_or("missing message")?,
+        ),
         "dismiss" => app.cmd_dismiss(
             id()?,
             req.notification.as_deref().ok_or("missing notification")?,

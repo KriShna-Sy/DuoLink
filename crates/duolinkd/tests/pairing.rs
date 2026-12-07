@@ -327,3 +327,99 @@ fn clipboard_links_text_and_files() {
         .collect();
     assert!(leftovers.is_empty());
 }
+
+#[test]
+fn calls_and_text_messages() {
+    let (a, b, a_id, b_id) = paired();
+    let raw = |p: Value| call(&a.sock, json!({"cmd": "raw", "id": b_id, "packet": p}));
+
+    // Alpha plays the phone: a call rings, is answered, ends.
+    raw(json!({"id": 1, "type": "kdeconnect.telephony", "body": {
+        "event": "ringing", "phoneNumber": "+15550100", "contactName": "Asha"}}));
+    wait_for(
+        || field(&b.sock, &a_id, "call")["event"] == "ringing",
+        "ringing call",
+    );
+    assert_eq!(field(&b.sock, &a_id, "call")["name"], "Asha");
+    assert_eq!(
+        call(&b.sock, json!({"cmd": "mute", "id": a_id}))["ok"],
+        true
+    );
+    raw(
+        json!({"id": 2, "type": "kdeconnect.telephony", "body": {"event": "talking", "phoneNumber": "+15550100"}}),
+    );
+    wait_for(
+        || field(&b.sock, &a_id, "call")["event"] == "talking",
+        "call answered",
+    );
+    raw(
+        json!({"id": 3, "type": "kdeconnect.telephony", "body": {"event": "talking", "isCancel": true}}),
+    );
+    wait_for(|| field(&b.sock, &a_id, "call").is_null(), "call ended");
+
+    // Two threads arrive, then one message is updated (read) and a new one added.
+    let msg = |id: i64, thread: i64, date: i64, kind: i32, read: i32, body: &str| {
+        json!({"_id": id, "thread_id": thread, "body": body, "date": date, "type": kind,
+               "read": read, "event": 1, "sub_id": 1,
+               "addresses": [{"address": format!("+1555010{thread}"), "name": format!("Contact {thread}")}]})
+    };
+    raw(
+        json!({"id": 4, "type": "kdeconnect.sms.messages", "body": {"version": 2, "messages": [
+            msg(10, 1, 1000, 1, 0, "hello"),
+            msg(20, 2, 3000, 2, 1, "on my way"),
+        ]}}),
+    );
+    wait_for(|| field(&b.sock, &a_id, "smsThreads") == 2, "two threads");
+    raw(
+        json!({"id": 5, "type": "kdeconnect.sms.messages", "body": {"version": 2, "messages": [
+            msg(10, 1, 1000, 1, 1, "hello"),
+            msg(11, 1, 5000, 1, 0, "lunch?"),
+        ]}}),
+    );
+    wait_for(
+        || {
+            let c = call(
+                &b.sock,
+                json!({"cmd": "conversation", "id": a_id, "thread": 1}),
+            );
+            c["result"]["messages"]
+                .as_array()
+                .is_some_and(|m| m.len() == 2)
+        },
+        "thread updated",
+    );
+    let list = call(&b.sock, json!({"cmd": "conversations", "id": a_id}));
+    let list = list["result"].as_array().unwrap();
+    assert_eq!(list[0]["thread"], 1, "newest thread first");
+    assert_eq!(list[0]["last"]["body"], "lunch?");
+    assert_eq!(list[0]["unread"], 1);
+    assert_eq!(list[0]["addresses"][0]["name"], "Contact 1");
+    let conv = call(
+        &b.sock,
+        json!({"cmd": "conversation", "id": a_id, "thread": 1, "refresh": true}),
+    );
+    assert_eq!(conv["result"]["messages"][0]["body"], "hello");
+
+    // Sending: to a thread, to a number, and refusals.
+    let ok = |r: Value| r["ok"] == true;
+    assert!(ok(call(
+        &b.sock,
+        json!({"cmd": "sms", "id": a_id, "thread": 1, "message": "yes"})
+    )));
+    assert!(ok(call(
+        &b.sock,
+        json!({"cmd": "sms", "id": a_id, "to": ["+1 555 0199"], "message": "hi"})
+    )));
+    assert!(!ok(call(
+        &b.sock,
+        json!({"cmd": "sms", "id": a_id, "to": ["BANK"], "message": "hi"})
+    )));
+    assert!(!ok(call(
+        &b.sock,
+        json!({"cmd": "sms", "id": a_id, "thread": 99, "message": "hi"})
+    )));
+    assert!(!ok(call(
+        &b.sock,
+        json!({"cmd": "sms", "id": a_id, "thread": 1, "message": "  "})
+    )));
+}

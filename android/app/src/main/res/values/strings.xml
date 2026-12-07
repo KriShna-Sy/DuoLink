@@ -40,5 +40,10 @@
     <string name="need_bluetooth">Allow Bluetooth so computers can reach this phone when there is no shared Wi-Fi.</string>
     <string name="allow_bluetooth">Allow Bluetooth</string>
     <string name="state_bluetooth">paired, connected over Bluetooth</string>
+    <string name="need_phone">Allow calls, contacts and SMS so the computer can show who is calling and your text messages.</string>
+    <string name="allow_phone">Allow calls and messages</string>
+    <string name="sms_not_allowed">A computer tried to send a text, but Duolink is not allowed to send SMS.</string>
+    <string name="sms_group_unsupported">Group texts can\'t be sent from the computer yet.</string>
+    <string name="sms_failed">Sending a text from the computer failed.</string>
     <string name="files_need_wifi">Files need Wi-Fi; this computer is linked over Bluetooth</string>
 </resources>

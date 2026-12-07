@@ -7,7 +7,7 @@
 
 use crate::app::Shared;
 use crate::{debug, info, warn};
-use duolink_proto::Notification;
+use duolink_proto::{Notification, Telephony};
 use futures_util::StreamExt;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -31,6 +31,12 @@ pub enum Effect {
     Withdraw {
         device: String,
         notif: String,
+    },
+    /// A call is ringing, or was missed.
+    Call {
+        device: String,
+        device_name: String,
+        t: Telephony,
     },
     Clipboard(String),
     Link {
@@ -169,6 +175,11 @@ impl Desktop {
             };
             let target = app.desktop.shown().get(&id).cloned();
             match (target, action.as_str()) {
+                (Some(Target::Phone { device, .. }), "mute") => {
+                    if let Err(e) = app.cmd_mute(&device) {
+                        debug!("mute: {e}");
+                    }
+                }
                 (Some(Target::Phone { device, notif }), "dismiss") => {
                     if let Err(e) = app.cmd_dismiss(&device, &notif) {
                         debug!("dismiss: {e}");
@@ -296,6 +307,43 @@ async fn run(app: &Shared, e: Effect) {
             .await;
         }
         Effect::Withdraw { device, notif } => d.close(&device, &notif).await,
+        Effect::Call {
+            device,
+            device_name,
+            t,
+        } => {
+            let who = match (t.contact_name.is_empty(), t.phone_number.is_empty()) {
+                (false, _) => t.contact_name.clone(),
+                (true, false) => t.phone_number.clone(),
+                (true, true) => "Unknown number".to_owned(),
+            };
+            let app_label = format!("Calls · {device_name}");
+            if t.event == "ringing" {
+                info!("{device_name}: call from {who}");
+                d.notify(
+                    &app_label,
+                    &format!("Call from {who}"),
+                    &t.phone_number,
+                    &["mute", "Mute ringer"],
+                    Target::Phone {
+                        device,
+                        notif: crate::app::CALL_NOTIFICATION.into(),
+                    },
+                    false,
+                )
+                .await;
+            } else {
+                d.notify(
+                    &app_label,
+                    &format!("Missed call from {who}"),
+                    &t.phone_number,
+                    &[],
+                    Target::Url(String::new()),
+                    false,
+                )
+                .await;
+            }
+        }
         Effect::Clipboard(text) => {
             if d.enabled
                 && let Err(e) = set_clipboard(&text).await

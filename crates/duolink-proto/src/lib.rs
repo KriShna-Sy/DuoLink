@@ -34,6 +34,12 @@ pub mod kind {
     pub const CLIPBOARD: &str = "kdeconnect.clipboard";
     pub const CLIPBOARD_CONNECT: &str = "kdeconnect.clipboard.connect";
     pub const SHARE_REQUEST: &str = "kdeconnect.share.request";
+    pub const TELEPHONY: &str = "kdeconnect.telephony";
+    pub const TELEPHONY_MUTE: &str = "kdeconnect.telephony.request_mute";
+    pub const SMS_MESSAGES: &str = "kdeconnect.sms.messages";
+    pub const SMS_REQUEST: &str = "kdeconnect.sms.request";
+    pub const SMS_REQUEST_CONVERSATIONS: &str = "kdeconnect.sms.request_conversations";
+    pub const SMS_REQUEST_CONVERSATION: &str = "kdeconnect.sms.request_conversation";
 }
 
 /// Ports used for payload (file) transfers.
@@ -289,6 +295,80 @@ pub struct Clipboard {
     pub timestamp: Option<u64>,
 }
 
+/// `kdeconnect.telephony`: a call on the phone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Telephony {
+    /// "ringing", "talking" or "missedCall".
+    pub event: String,
+    #[serde(default)]
+    pub phone_number: String,
+    #[serde(default)]
+    pub contact_name: String,
+    /// The call ended (for ringing/talking).
+    #[serde(default)]
+    pub is_cancel: bool,
+}
+
+/// One phone number in an SMS conversation. `name` is a Duolink extension
+/// (the phone's contact name); KDE Connect ignores it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmsAddress {
+    pub address: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// SMS `type`: received.
+pub const SMS_INBOX: i32 = 1;
+/// SMS `type`: sent.
+pub const SMS_SENT: i32 = 2;
+
+/// One text message, as Android's SMS provider describes it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmsMessage {
+    #[serde(rename = "_id")]
+    pub id: i64,
+    pub thread_id: i64,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub addresses: Vec<SmsAddress>,
+    /// Milliseconds since the epoch.
+    pub date: i64,
+    /// [`SMS_INBOX`], [`SMS_SENT`], or another Android box (outbox, failed...).
+    #[serde(rename = "type")]
+    pub kind: i32,
+    #[serde(default)]
+    pub read: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmsMessages {
+    pub messages: Vec<SmsMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<i32>,
+}
+
+/// `kdeconnect.sms.request`: send a text from the phone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsSend {
+    pub addresses: Vec<SmsAddress>,
+    pub message_body: String,
+    pub version: i32,
+}
+
+/// `kdeconnect.sms.request_conversation`: the latest messages of one thread.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SmsConversationRequest {
+    #[serde(rename = "threadID")]
+    pub thread_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number_to_request: Option<u32>,
+}
+
 /// `kdeconnect.share.request`: exactly one of a file (with payload), a URL or text.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -517,5 +597,25 @@ mod tests {
         .with_payload(5, 1740);
         assert_eq!(q.payload_port(), Some(1740));
         assert_eq!(q.payload_size, Some(5));
+    }
+
+    #[test]
+    fn sms_matches_kde_connect_shape() {
+        let line = br#"{"id":1,"type":"kdeconnect.sms.messages","body":{"messages":[{"event":1,"body":"hi","addresses":[{"address":"+15550100"}],"date":1700000000000,"type":1,"read":0,"thread_id":7,"_id":42,"sub_id":1}],"version":2}}"#;
+        let p = Packet::from_line(line).unwrap();
+        let m: SmsMessages = p.body_as().unwrap();
+        assert_eq!(m.messages[0].thread_id, 7);
+        assert_eq!(m.messages[0].id, 42);
+        assert_eq!(m.messages[0].kind, SMS_INBOX);
+        let req = serde_json::to_value(SmsConversationRequest {
+            thread_id: 7,
+            number_to_request: None,
+        })
+        .unwrap();
+        assert_eq!(req, serde_json::json!({"threadID": 7}));
+        let t: Telephony =
+            serde_json::from_str(r#"{"event":"ringing","phoneNumber":"1","contactName":"A"}"#)
+                .unwrap();
+        assert!(!t.is_cancel);
     }
 }
