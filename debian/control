@@ -17,7 +17,11 @@ Build-Depends: debhelper-compat (= 13),
                librust-socket2-dev,
                librust-uuid-dev,
                librust-zbus-dev,
-               librust-futures-util-dev
+               librust-futures-util-dev,
+               librust-gtk4-dev,
+               librust-libadwaita-dev,
+               libgtk-4-dev,
+               libadwaita-1-dev
 Standards-Version: 4.7.2
 Homepage: https://github.com/KriShna-Sy/DuoLink
 Vcs-Git: https://github.com/KriShna-Sy/DuoLink.git
@@ -35,3 +39,13 @@ Description: link your Android phone with your Linux desktop
  .
  This package contains the duolinkd user service and the duolink command
  line tool.
+
+Package: duolink-gtk
+Architecture: linux-any
+Depends: ${misc:Depends}, ${shlibs:Depends}, duolink (= ${binary:Version})
+Description: link your Android phone with your Linux desktop (window)
+ Duolink connects a Linux computer with an Android phone over the local
+ network, with an encrypted link and code-confirmed pairing.
+ .
+ This package contains the Duolink window: pairing, the phone's
+ notifications with reply and dismiss, sending files and the clipboard.

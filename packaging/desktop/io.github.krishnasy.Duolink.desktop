@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Duolink
+GenericName=Phone link
+Comment=Notifications, files and clipboard from your Android phone
+Exec=duolink-gtk
+Icon=phone
+Terminal=false
+Categories=Network;Utility;GTK;
+Keywords=phone;android;kde connect;sms;notifications;share;
+StartupNotify=true
+X-GNOME-UsesNotifications=true
