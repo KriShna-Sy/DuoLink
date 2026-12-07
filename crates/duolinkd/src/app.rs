@@ -5,8 +5,8 @@ use crate::desktop::{Desktop, Effect};
 use crate::{debug, info, warn};
 use duolink_proto::{
     Battery, Clipboard, Identity, MAX_TEXT_BYTES, Notification, NotificationReply,
-    NotificationRequest, Packet, Pair, Ping, Share, kind, now_secs, spki_from_cert,
-    verification_key,
+    NotificationRequest, Packet, Pair, Ping, Share, SmsAddress, SmsConversationRequest, SmsMessage,
+    SmsMessages, SmsSend, Telephony, kind, now_secs, spki_from_cert, verification_key,
 };
 use rustls::{ClientConfig, ServerConfig};
 use serde_json::{Value, json};
@@ -84,7 +84,18 @@ pub struct Device {
     pub clipboard: Option<String>,
     /// Recently received files (paths), links and texts, newest last.
     pub received: Vec<String>,
+    /// The call ringing or in progress on the phone.
+    pub call: Option<Telephony>,
+    /// SMS threads as far as the phone has sent them: thread id -> messages, oldest first.
+    /// Kept in memory only; the phone is the source of truth.
+    pub sms: HashMap<i64, Vec<SmsMessage>>,
 }
+
+/// Keep at most this many messages per SMS thread, and this many threads.
+const SMS_PER_THREAD: usize = 200;
+const SMS_THREADS: usize = 500;
+/// How many messages to ask for when a thread is opened.
+const SMS_PAGE: u32 = 50;
 
 /// Keep at most this many notifications and received items per device.
 const KEEP: usize = 100;
@@ -102,6 +113,8 @@ impl Device {
             notifications: Vec::new(),
             clipboard: None,
             received: Vec::new(),
+            call: None,
+            sms: HashMap::new(),
         }
     }
 
@@ -256,6 +269,7 @@ impl App {
         let (tx, rx) = mpsc::channel(LINK_QUEUE);
         if dev.trusted_cert.is_some() {
             let _ = tx.try_send(Self::notification_request());
+            let _ = tx.try_send(Packet::new(kind::SMS_REQUEST_CONVERSATIONS, &json!({})));
         }
         dev.link = Some(LinkHandle {
             link_gen,
@@ -275,6 +289,7 @@ impl App {
             dev.pair = PairState::Idle;
             dev.battery = None;
             dev.notifications.clear();
+            dev.call = None;
             info!("{} ({id}) disconnected", dev.name);
             self.bt_kick.notify_one();
         }
@@ -457,6 +472,69 @@ impl App {
                 }
                 Err(e) => debug!("bad share packet from {id}: {e}"),
             },
+            kind::TELEPHONY => match pkt.body_as::<Telephony>() {
+                Ok(mut t) => {
+                    t.phone_number = duolink_proto::sanitize_name(&t.phone_number);
+                    t.contact_name = duolink_proto::sanitize_name(&t.contact_name);
+                    let ringing_before = dev.call.as_ref().is_some_and(|c| c.event == "ringing");
+                    match (t.event.as_str(), t.is_cancel) {
+                        ("ringing", false) => {
+                            dev.call = Some(t.clone());
+                            effects.push(Effect::Call {
+                                device: id.to_owned(),
+                                device_name: dev.name.clone(),
+                                t,
+                            });
+                        }
+                        ("talking", false) => dev.call = Some(t),
+                        ("missedCall", _) => {
+                            dev.call = None;
+                            effects.push(Effect::Call {
+                                device: id.to_owned(),
+                                device_name: dev.name.clone(),
+                                t,
+                            });
+                        }
+                        _ => dev.call = None,
+                    }
+                    if ringing_before && !dev.call.as_ref().is_some_and(|c| c.event == "ringing") {
+                        effects.insert(
+                            0,
+                            Effect::Withdraw {
+                                device: id.to_owned(),
+                                notif: CALL_NOTIFICATION.into(),
+                            },
+                        );
+                    }
+                }
+                Err(e) => debug!("bad telephony packet from {id}: {e}"),
+            },
+            kind::SMS_MESSAGES => match pkt.body_as::<SmsMessages>() {
+                Ok(m) => {
+                    for mut msg in m.messages {
+                        if msg.body.len() > MAX_TEXT_BYTES {
+                            continue;
+                        }
+                        for a in &mut msg.addresses {
+                            a.address = duolink_proto::sanitize_name(&a.address);
+                            a.name = a.name.as_deref().map(duolink_proto::sanitize_name);
+                        }
+                        if !dev.sms.contains_key(&msg.thread_id) && dev.sms.len() >= SMS_THREADS {
+                            continue;
+                        }
+                        let thread = dev.sms.entry(msg.thread_id).or_default();
+                        match thread.iter_mut().find(|old| old.id == msg.id) {
+                            Some(old) => *old = msg,
+                            None => thread.push(msg),
+                        }
+                        thread.sort_by_key(|m| (m.date, m.id));
+                        if thread.len() > SMS_PER_THREAD {
+                            thread.drain(..thread.len() - SMS_PER_THREAD);
+                        }
+                    }
+                }
+                Err(e) => debug!("bad sms packet from {id}: {e}"),
+            },
             kind::IDENTITY => {}
             other => debug!("unsupported packet {other} from {id}"),
         }
@@ -633,6 +711,106 @@ impl App {
         Ok(Value::Null)
     }
 
+    pub fn cmd_mute(&self, id: &str) -> Result<Value, String> {
+        self.send(id, Packet::new(kind::TELEPHONY_MUTE, &json!({})))?;
+        Ok(Value::Null)
+    }
+
+    /// The latest message of each SMS thread, newest thread first. With
+    /// `refresh`, also asks the phone for an up-to-date list.
+    pub fn cmd_conversations(&self, id: &str, refresh: bool) -> Result<Value, String> {
+        if refresh {
+            self.send(id, Packet::new(kind::SMS_REQUEST_CONVERSATIONS, &json!({})))?;
+        }
+        let st = self.lock();
+        let dev = st.devices.get(id).ok_or("unknown device")?;
+        let mut list: Vec<Value> = dev
+            .sms
+            .iter()
+            .filter_map(|(thread, msgs)| {
+                let last = msgs.last()?;
+                let unread = msgs
+                    .iter()
+                    .filter(|m| m.kind == duolink_proto::SMS_INBOX && m.read == 0)
+                    .count();
+                Some(json!({
+                    "thread": thread,
+                    "addresses": thread_addresses(msgs),
+                    "last": last,
+                    "unread": unread,
+                }))
+            })
+            .collect();
+        list.sort_by_key(|c| std::cmp::Reverse(c["last"]["date"].as_i64().unwrap_or(0)));
+        Ok(Value::Array(list))
+    }
+
+    /// Messages of one SMS thread, oldest first. With `refresh`, also asks the
+    /// phone for its latest messages in that thread.
+    pub fn cmd_conversation(&self, id: &str, thread: i64, refresh: bool) -> Result<Value, String> {
+        if refresh {
+            let req = SmsConversationRequest {
+                thread_id: thread,
+                number_to_request: Some(SMS_PAGE),
+            };
+            self.send(id, Packet::new(kind::SMS_REQUEST_CONVERSATION, &req))?;
+        }
+        let st = self.lock();
+        let dev = st.devices.get(id).ok_or("unknown device")?;
+        let msgs = dev.sms.get(&thread).cloned().unwrap_or_default();
+        Ok(json!({ "thread": thread, "addresses": thread_addresses(&msgs), "messages": msgs }))
+    }
+
+    /// Sends a text from the phone, to `to` (phone numbers) or to an existing thread.
+    pub fn cmd_sms(
+        &self,
+        id: &str,
+        to: Vec<String>,
+        thread: Option<i64>,
+        message: String,
+    ) -> Result<Value, String> {
+        if message.trim().is_empty() {
+            return Err("message is empty".into());
+        }
+        if message.len() > 10_000 {
+            return Err("message is too long".into());
+        }
+        let addresses: Vec<SmsAddress> = if let Some(t) = thread {
+            let st = self.lock();
+            let dev = st.devices.get(id).ok_or("unknown device")?;
+            let msgs = dev.sms.get(&t).ok_or("unknown conversation")?;
+            thread_addresses(msgs)
+        } else {
+            to.into_iter()
+                .map(|a| a.trim().to_owned())
+                .filter(|a| !a.is_empty())
+                .map(|address| SmsAddress {
+                    address,
+                    name: None,
+                })
+                .collect()
+        };
+        if addresses.is_empty() {
+            return Err("no recipient".into());
+        }
+        if addresses.iter().any(|a| !is_phone_address(&a.address)) {
+            return Err("recipients must be phone numbers".into());
+        }
+        let req = SmsSend {
+            addresses: addresses
+                .into_iter()
+                .map(|a| SmsAddress {
+                    address: a.address,
+                    name: None,
+                })
+                .collect(),
+            message_body: message,
+            version: 2,
+        };
+        self.send(id, Packet::new(kind::SMS_REQUEST, &req))?;
+        Ok(Value::Null)
+    }
+
     pub fn cmd_reply(&self, id: &str, notif: &str, message: String) -> Result<Value, String> {
         let reply_id = {
             let st = self.lock();
@@ -733,6 +911,8 @@ impl App {
                     "notifications": d.notifications.len(),
                     "clipboard": d.clipboard,
                     "received": d.received,
+                    "call": d.call.as_ref().map(|c| json!({"event": c.event, "number": c.phone_number, "name": c.contact_name})),
+                    "smsThreads": d.sms.len(),
                 })
             })
             .collect();
@@ -744,4 +924,31 @@ impl App {
 /// A LAN link replaces a Bluetooth one (faster, carries files); otherwise the first link stays.
 fn replaces(new: Transport, old: Transport) -> bool {
     matches!((new, old), (Transport::Lan(_), Transport::Bluetooth))
+}
+
+/// The desktop notification that stands for the phone's ringing call.
+pub const CALL_NOTIFICATION: &str = "duolink:call";
+
+/// Everyone in a thread (other than the phone itself), with the best name seen.
+fn thread_addresses(msgs: &[SmsMessage]) -> Vec<SmsAddress> {
+    let mut out: Vec<SmsAddress> = Vec::new();
+    for m in msgs.iter().rev() {
+        for a in &m.addresses {
+            match out.iter_mut().find(|o| o.address == a.address) {
+                Some(o) if o.name.is_none() => o.name = a.name.clone(),
+                Some(_) => {}
+                None => out.push(a.clone()),
+            }
+        }
+    }
+    out
+}
+
+/// Digits with the usual separators, or a short alphanumeric sender is not
+/// something we can text; only phone numbers are accepted as recipients.
+fn is_phone_address(a: &str) -> bool {
+    let digits = a.chars().filter(|c| c.is_ascii_digit()).count();
+    (3..=20).contains(&digits)
+        && a.chars()
+            .all(|c| c.is_ascii_digit() || " +-().".contains(c))
 }
