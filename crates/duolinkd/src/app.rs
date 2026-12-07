@@ -497,7 +497,9 @@ impl App {
                         }
                         _ => dev.call = None,
                     }
-                    if ringing_before && !dev.call.as_ref().is_some_and(|c| c.event == "ringing") {
+                    // Android reports a ring twice (the second time with the number):
+                    // replace the first notification instead of stacking a second one.
+                    if ringing_before {
                         effects.insert(
                             0,
                             Effect::Withdraw {

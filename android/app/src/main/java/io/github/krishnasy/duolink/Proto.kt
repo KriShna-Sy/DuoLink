@@ -29,9 +29,16 @@ object Proto {
     const val CLIPBOARD = "kdeconnect.clipboard"
     const val CLIPBOARD_CONNECT = "kdeconnect.clipboard.connect"
     const val SHARE = "kdeconnect.share.request"
+    const val TELEPHONY = "kdeconnect.telephony"
+    const val TELEPHONY_MUTE = "kdeconnect.telephony.request_mute"
+    const val SMS_MESSAGES = "kdeconnect.sms.messages"
+    const val SMS_REQUEST = "kdeconnect.sms.request"
+    const val SMS_REQUEST_CONVERSATIONS = "kdeconnect.sms.request_conversations"
+    const val SMS_REQUEST_CONVERSATION = "kdeconnect.sms.request_conversation"
 
-    private val INCOMING = listOf(PING, NOTIFICATION_REQUEST, NOTIFICATION_REPLY, CLIPBOARD, CLIPBOARD_CONNECT, SHARE)
-    private val OUTGOING = listOf(PING, BATTERY, NOTIFICATION, CLIPBOARD, CLIPBOARD_CONNECT, SHARE)
+    private val INCOMING = listOf(PING, NOTIFICATION_REQUEST, NOTIFICATION_REPLY, CLIPBOARD, CLIPBOARD_CONNECT, SHARE,
+        TELEPHONY_MUTE, SMS_REQUEST, SMS_REQUEST_CONVERSATIONS, SMS_REQUEST_CONVERSATION)
+    private val OUTGOING = listOf(PING, BATTERY, NOTIFICATION, CLIPBOARD, CLIPBOARD_CONNECT, SHARE, TELEPHONY, SMS_MESSAGES)
 
     fun packet(type: String, body: JSONObject = JSONObject()): JSONObject =
         JSONObject().put("id", System.currentTimeMillis()).put("type", type).put("body", body)

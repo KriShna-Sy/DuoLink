@@ -129,6 +129,7 @@ class Core(private val ctx: Context) {
     private val nm: NotificationManager = ctx.getSystemService(NotificationManager::class.java)!!
     @Volatile private var server: ServerSocket? = null
     val bt = Bluetooth(ctx, this, pool)
+    val phone = Phone(ctx, this, pool)
     @Volatile private var udp: DatagramSocket? = null
     @Volatile var lastBattery: JSONObject? = null
     /** Called on the main thread whenever device state changes. */
@@ -154,10 +155,12 @@ class Core(private val ctx: Context) {
         pool.execute(::serveTcp)
         pool.execute(::listenUdp)
         bt.start()
+        phone.start()
     }
 
     fun stop() {
         bt.stop()
+        phone.stop()
         runCatching { server?.close() }
         runCatching { udp?.close() }
         devices.values.forEach { it.link?.close() }
@@ -436,6 +439,11 @@ class Core(private val ctx: Context) {
                 if (text.isNotEmpty() && text.length <= Proto.MAX_TEXT) setClipboard(text)
             }
             Proto.SHARE -> receiveShare(dev, p, body)
+            Proto.TELEPHONY_MUTE -> phone.muteRinger()
+            Proto.SMS_REQUEST_CONVERSATIONS -> phone.sendConversations(dev)
+            Proto.SMS_REQUEST_CONVERSATION ->
+                phone.sendConversation(dev, body.optLong("threadID"), body.optInt("numberToRequest", 50))
+            Proto.SMS_REQUEST -> phone.sendSms(body)
         }
     }
 
@@ -583,6 +591,9 @@ class Core(private val ctx: Context) {
 
     fun activityIntent(): PendingIntent =
         PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+
+    /** A one-line note from Duolink itself (a text could not be sent...). */
+    fun notifyText(text: String) = notify(text.hashCode(), ctx.getString(R.string.app_name), text)
 
     private fun notify(id: Int, title: String, text: String, extra: Notification.Builder.() -> Unit = {}) {
         val n = Notification.Builder(ctx, CH_EVENTS)
