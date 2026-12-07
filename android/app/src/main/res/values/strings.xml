@@ -40,6 +40,7 @@
     <string name="need_bluetooth">Allow Bluetooth so computers can reach this phone when there is no shared Wi-Fi.</string>
     <string name="allow_bluetooth">Allow Bluetooth</string>
     <string name="state_bluetooth">paired, connected over Bluetooth</string>
+    <string name="lite_note">Lite version: notifications and text messages are not shared with the computer. Install the full version to get them.</string>
     <string name="need_phone">Allow calls, contacts and SMS so the computer can show who is calling and your text messages.</string>
     <string name="allow_phone">Allow calls and messages</string>
     <string name="sms_not_allowed">A computer tried to send a text, but Duolink is not allowed to send SMS.</string>

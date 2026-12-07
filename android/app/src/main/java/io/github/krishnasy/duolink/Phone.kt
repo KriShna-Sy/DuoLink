@@ -44,7 +44,10 @@ class Phone(private val ctx: Context, private val core: Core, private val pool: 
         val SMS_PERMISSIONS = arrayOf(Manifest.permission.READ_SMS, Manifest.permission.SEND_SMS)
 
         fun has(ctx: Context, p: String) = ctx.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
-        fun missing(ctx: Context) = (CALL_PERMISSIONS + SMS_PERMISSIONS).filter { !has(ctx, it) }
+        /** The lite build has no SMS or call-log permissions in its manifest. */
+        private val wanted get() = if (BuildConfig.LITE) arrayOf(Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CONTACTS)
+            else CALL_PERMISSIONS + SMS_PERMISSIONS
+        fun missing(ctx: Context) = wanted.filter { !has(ctx, it) }
     }
 
     private val main = Handler(Looper.getMainLooper())

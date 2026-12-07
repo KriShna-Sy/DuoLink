@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Lite build: drop what Play Protect blocks for sideloaded apps
+     (notification access, SMS, call log). Calls still show as "Incoming call",
+     without the number. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- As in main; lint checks this file on its own and wants it next to SMS lines. -->
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-permission android:name="android.permission.READ_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.SEND_SMS" tools:node="remove" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" tools:node="remove" />
+
+    <application>
+        <!-- Same as main; restated so lint, which checks this file on its own for
+             the lite build, sees the foreground service type. -->
+        <service
+            android:name=".DuolinkService"
+            android:foregroundServiceType="connectedDevice"
+            tools:node="merge" />
+        <service android:name=".Mirror" tools:node="remove" />
+    </application>
+</manifest>
