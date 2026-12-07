@@ -100,7 +100,9 @@ class MainActivity : Activity() {
         core.onChange = ::render
         list.addView(text(getString(R.string.this_phone, core.myName)))
 
-        if (!listenerEnabled()) {
+        if (BuildConfig.LITE) {
+            list.addView(text(getString(R.string.lite_note)))
+        } else if (!listenerEnabled()) {
             list.addView(text(getString(R.string.need_listener)))
             list.addView(button(getString(R.string.open_settings)) {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
