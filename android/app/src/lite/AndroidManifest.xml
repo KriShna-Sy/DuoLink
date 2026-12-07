@@ -10,6 +10,12 @@
     <uses-permission android:name="android.permission.READ_CALL_LOG" tools:node="remove" />
 
     <application>
+        <!-- Same as main; restated so lint, which checks this file on its own for
+             the lite build, sees the foreground service type. -->
+        <service
+            android:name=".DuolinkService"
+            android:foregroundServiceType="connectedDevice"
+            tools:node="merge" />
         <service android:name=".Mirror" tools:node="remove" />
     </application>
 </manifest>
